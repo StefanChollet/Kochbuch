@@ -28,36 +28,61 @@
         <button type="button" class="btn btn-ghost btn-small" id="backBtn">← Zurück zur Übersicht</button>
       </div>
 
+      <!-- Kopfbereich: Titelbild (oder Ferien-Illustration der Reiseart) mit den Eckdaten -->
+      <section id="tripHero" class="trip-hero" aria-labelledby="heroTitle">
+        <div class="trip-hero-media" id="tripHeroMedia"></div>
+        <div class="trip-hero-shade"></div>
+        <div class="trip-hero-body">
+          <div class="trip-hero-chips">
+            <span class="hero-chip" id="heroCategory" hidden></span>
+            <span class="hero-chip hero-phase" id="heroPhase" hidden></span>
+          </div>
+          <h2 class="trip-hero-title" id="heroTitle">Neue Reise</h2>
+          <p class="trip-hero-desc" id="heroDesc" hidden></p>
+          <ul class="trip-hero-facts">
+            <li id="heroDest" hidden></li>
+            <li id="heroArrive" hidden></li>
+            <li id="heroDepart" hidden></li>
+            <li id="heroDays" hidden></li>
+          </ul>
+        </div>
+      </section>
+
       <p id="tripOwnerInfo" class="trip-owner-info" hidden></p>
 
-      <label class="field">
-        <span>Reisename</span>
-        <input type="text" id="tripName" required maxlength="80" placeholder="z.B. Sommer in der Provence">
-      </label>
-
-      <label class="field">
-        <span>Kurze Beschreibung</span>
-        <input type="text" id="tripShortDesc" maxlength="150" placeholder="Erscheint in der Übersicht">
-      </label>
-
-      <div class="field-row">
+      <!-- Eingabefelder: nur beim Bearbeiten (Ampel Gruen) - sonst zeigt der Kopfbereich alles -->
+      <fieldset class="field-group edit-only">
+        <legend>Reisedaten</legend>
         <label class="field">
-          <span>Reiseziel</span>
-          <input type="text" id="tripDestination" maxlength="80" placeholder="Land, Region oder Stadt">
+          <span>Reisetitel</span>
+          <input type="text" id="tripName" required maxlength="80" placeholder="z.B. Sommer in der Provence">
         </label>
-        <label class="field">
-          <span>Von</span>
-          <input type="date" id="tripStartDate">
-        </label>
-        <label class="field">
-          <span>Bis</span>
-          <input type="date" id="tripEndDate">
-        </label>
-      </div>
 
-      <!-- Reiseart: hoechstens ein Eintrag -->
-      <fieldset class="field-group">
+        <label class="field">
+          <span>Kurze Beschreibung</span>
+          <input type="text" id="tripShortDesc" maxlength="150" placeholder="Ein Satz, der Lust auf die Reise macht">
+        </label>
+
+        <div class="field-row">
+          <label class="field">
+            <span>Reiseziel</span>
+            <input type="text" id="tripDestination" maxlength="80" placeholder="Land, Region oder Stadt">
+          </label>
+          <label class="field">
+            <span>Ankunft</span>
+            <input type="date" id="tripStartDate">
+          </label>
+          <label class="field">
+            <span>Abflug</span>
+            <input type="date" id="tripEndDate">
+          </label>
+        </div>
+      </fieldset>
+
+      <!-- Reiseart: hoechstens ein Eintrag - Kacheln mit Ferien-Symbolen oder eigene Eingabe -->
+      <fieldset class="field-group edit-only">
         <legend>Reiseart</legend>
+        <div id="categoryTiles" class="category-tiles" role="group" aria-label="Reiseart wählen"></div>
         <div class="add-row" id="categoryAddRow">
           <input type="text" id="categoryNameInput" list="categoryOptionsList" placeholder="Reiseart wählen oder neu eingeben" maxlength="40">
           <datalist id="categoryOptionsList"></datalist>
@@ -68,8 +93,14 @@
       </fieldset>
 
       <!-- Stationen: Ort + Datum/Notiz, in Reihenfolge -->
-      <fieldset class="field-group">
+      <fieldset class="field-group" id="stationsBlock">
         <legend>Stationen</legend>
+        <!-- Positionen: alle Stationen auf einen Blick, Knopf springt zur Station -->
+        <nav class="station-index-wrap" id="stationIndexWrap" aria-labelledby="stationIndexTitle">
+          <h3 class="station-index-title" id="stationIndexTitle">Positionen</h3>
+          <ol id="stationIndex" class="station-index"></ol>
+          <button type="button" id="daysToStationsBtn" class="btn btn-secondary btn-small write-only" hidden title="Von Ankunft bis Abflug für jeden Tag eine Station anlegen">🗓 Für jeden Tag eine Station anlegen</button>
+        </nav>
         <div class="add-row">
           <input type="text" id="stationNameInput" placeholder="Ort / Station" maxlength="80">
           <input type="text" id="stationNoteInput" placeholder="Datum oder Notiz" maxlength="60">
@@ -334,6 +365,7 @@
 </div>
 
 <script src="common.js"></script>
+<script src="ferien.js"></script>
 <script src="zeichnen.js"></script>
 <script src="diashow.js"></script>
 <script src="reise.js"></script>

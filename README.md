@@ -130,7 +130,30 @@ Neben der Überschrift steht die Ampel. Für „jeder“ ist sie **fest Rot**.
 - Wechsel auf Rot mit ungespeicherten Änderungen auf der Detailseite: Rückfrage,
   danach wird der gespeicherte Stand neu geladen.
 
+## Detailseite: Kopfbereich
+
+Ganz oben steht ein **Kopfbereich** mit Titelbild: Reisetitel, kurze Beschreibung,
+📍 Reiseziel, 🛬 Ankunft, 🛫 Abflug, Anzahl Tage, Schild mit der Reiseart (mit
+Ferien-Symbol) und dem Zeitraum („läuft gerade“ / „geplant“ / „vergangen“).
+
+- **Titelbild:** im Bild-Menü ⋯ **„★ Als Titelbild verwenden“** (sofort gespeichert,
+  `trips.cover_image_id`, `PUT /api/trips/:id/cover`; Schema 6). Ohne Wahl: das erste
+  Bild der Reise. Ohne Bilder: eine **Ferien-Illustration passend zur Reiseart**
+  (`public/ferien.js`, selbst gezeichnete SVG-Szenen: Strand, Berge, Ski, Schiff,
+  Zelt, Strasse, Wellness, Kultur, Stadt, sonst Flugzeug).
+- Die **Eingabefelder** (Reisedaten, Reiseart) erscheinen nur beim Bearbeiten
+  (Ampel Grün); der Kopfbereich folgt den Eingaben sofort. Die **Reiseart** wählt
+  man über Kacheln mit Ferien-Symbolen (oder eigene Eingabe).
+- Wer nur ansieht, sieht den Kopfbereich ohne Felder; leere Berichte sind dann
+  ausgeblendet.
+
 ## Stationen
+
+Oben im Block stehen die **Positionen**: alle Stationen mit Nummer, Ort,
+Datum/Notiz und Anzahl Bilder – ein Klick springt zur Station. **„🗓 Für jeden Tag
+eine Station anlegen“** erzeugt von Ankunft bis Abflug „Tag 1“, „Tag 2“ … mit Datum
+(bereits vorhandene Tage werden übersprungen, höchstens 60). Jede Station hat
+**↑ Zu den Positionen**, um von dort die nächste Dia-Show zu starten.
 
 Jede Station ist ein eigener Block auf der Detailseite: Ort, Datum/Notiz,
 **eigener Reisebericht / Notizen**, **eigene Bilder** (📷 Bilder hochladen,

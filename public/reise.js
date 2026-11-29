@@ -37,6 +37,95 @@ let workingCategories = [];  // [{key, name}] - hoechstens ein Eintrag
 let workingStations = [];    // [{key, id, name, note, report}] - id fehlt nur bei einer noch neuen Reise
 let workingImages = [];      // gespeichert: {key, id, name, url, stationKey} | neu: {key, name, dataUrl, isNew, stationKey}
 
+/* ---- Kopfbereich: Titelbild bzw. Ferien-Illustration mit den Eckdaten ---- */
+let coverImageId = null;      // gewaehltes Titelbild (Bild-id) oder null
+let categoryOptions = [];     // Vorschlaege fuer die Reiseart (Kacheln)
+const heroEls = {
+  media: document.getElementById("tripHeroMedia"),
+  title: document.getElementById("heroTitle"),
+  desc: document.getElementById("heroDesc"),
+  category: document.getElementById("heroCategory"),
+  phase: document.getElementById("heroPhase"),
+  dest: document.getElementById("heroDest"),
+  arrive: document.getElementById("heroArrive"),
+  depart: document.getElementById("heroDepart"),
+  days: document.getElementById("heroDays"),
+};
+
+const parseDay = (iso) => { const [y, m, d] = String(iso).split("-").map(Number); return new Date(y, m - 1, d); };
+const longDate = (iso) => parseDay(iso).toLocaleDateString("de-CH", { weekday: "short", day: "numeric", month: "long", year: "numeric" });
+const shortDay = (date) => date.toLocaleDateString("de-CH", { weekday: "short", day: "numeric", month: "numeric" });
+
+/** Zeitraum wie auf dem Server: geplant / laeuft / vergangen. */
+function phaseOf(start, end){
+  const t = todayIso();
+  if(!start || start > t) return "future";
+  if((end || start) < t) return "past";
+  return "running";
+}
+
+/** Bild fuer den Kopfbereich: Titelbild, sonst erstes Bild, sonst Illustration. */
+function heroImageUrl(category){
+  const cover = coverImageId && workingImages.find(i => i.id === coverImageId);
+  const first = cover || workingImages.find(i => i.url || i.dataUrl);
+  return first ? (first.url || first.dataUrl) : Ferien.sceneUrl(category);
+}
+
+function renderHero(){
+  const name = tripNameInput.value.trim();
+  const category = workingCategories[0] ? workingCategories[0].name.trim() : "";
+  const start = tripStartDateInput.value, end = tripEndDateInput.value;
+  heroEls.title.textContent = name || (tripId ? "Ohne Titel" : "Neue Reise");
+  const desc = tripShortDescInput.value.trim();
+  heroEls.desc.textContent = desc;
+  heroEls.desc.hidden = !desc;
+  heroEls.category.textContent = category ? `${Ferien.emoji(category)} ${category}` : "";
+  heroEls.category.hidden = !category;
+  const phase = start ? phaseOf(start, end) : "";
+  heroEls.phase.textContent = { running: "● läuft gerade", past: "vergangen", future: "geplant" }[phase] || "";
+  heroEls.phase.className = `hero-chip hero-phase phase-${phase}`;
+  heroEls.phase.hidden = !phase;
+  const dest = tripDestinationInput.value.trim();
+  heroEls.dest.textContent = dest ? `📍 ${dest}` : "";
+  heroEls.dest.hidden = !dest;
+  heroEls.arrive.textContent = start ? `🛬 Ankunft ${longDate(start)}` : "";
+  heroEls.arrive.hidden = !start;
+  heroEls.depart.textContent = end ? `🛫 Abflug ${longDate(end)}` : "";
+  heroEls.depart.hidden = !end;
+  const days = start && end && end >= start ? Math.round((parseDay(end) - parseDay(start)) / 86400000) + 1 : 0;
+  heroEls.days.textContent = days ? `🗓 ${days} ${days === 1 ? "Tag" : "Tage"}` : "";
+  heroEls.days.hidden = !days;
+  const url = heroImageUrl(category);
+  if(heroEls.media.dataset.url !== url){
+    heroEls.media.dataset.url = url;
+    heroEls.media.style.backgroundImage = `url("${url.replace(/"/g, "%22")}")`;
+  }
+  updateDaysButton();
+}
+
+[tripNameInput, tripShortDescInput, tripDestinationInput, tripStartDateInput, tripEndDateInput]
+  .forEach(input => input.addEventListener("input", renderHero));
+
+/** Reiseart-Kacheln mit Ferien-Symbol - ein Klick waehlt sie (hoechstens eine). */
+function renderCategoryTiles(){
+  const tiles = document.getElementById("categoryTiles");
+  const current = workingCategories[0] ? workingCategories[0].name.trim().toLowerCase() : "";
+  tiles.innerHTML = categoryOptions.map(c => `
+    <button type="button" class="category-tile${c.toLowerCase() === current ? " is-selected" : ""}" data-category="${escapeHtml(c)}" aria-pressed="${c.toLowerCase() === current}">
+      <span class="category-tile-emoji" aria-hidden="true">${Ferien.emoji(c)}</span><span>${escapeHtml(c)}</span>
+    </button>`).join("");
+}
+
+document.getElementById("categoryTiles").addEventListener("click", (e) => {
+  const tile = e.target.closest("button[data-category]");
+  if(!tile || readOnly) return;
+  const name = tile.dataset.category;
+  const selected = workingCategories[0] && workingCategories[0].name.toLowerCase() === name.toLowerCase();
+  workingCategories = selected ? [] : [{ key: makeId(), name }];
+  dirty = true;
+  renderCategoryList();
+});
+
 /* ---- Zurueck zur Uebersicht - immer die eigene Startseite ---- */
 function backToOverview(){
   leaving = true;
@@ -58,6 +147,8 @@ tripForm.addEventListener("input", (e) => { if(!e.target.matches('input[type="fi
 
 /* ---- Reiseart ---- */
 function renderCategoryList(){
+  renderCategoryTiles();
+  renderHero();
   categoryEmptyState.hidden = workingCategories.length > 0;
   categoryAddRow.hidden = workingCategories.length > 0 || readOnly;
   categoryList.innerHTML = workingCategories.map(cat => `
@@ -71,7 +162,7 @@ function renderCategoryList(){
 categoryList.addEventListener("input", (e) => {
   const row = e.target.closest("li.item-row");
   const cat = row && workingCategories.find(c => c.key === row.dataset.key);
-  if(cat) cat.name = e.target.value;
+  if(cat){ cat.name = e.target.value; renderCategoryTiles(); renderHero(); }
 });
 
 categoryList.addEventListener("click", (e) => {
@@ -112,14 +203,14 @@ function renderStationList(){
   stationEmptyState.hidden = workingStations.length > 0;
   const dis = readOnly ? " disabled" : "";
   stationList.innerHTML = workingStations.map((st, index) => `
-    <li class="station-card" data-key="${escapeHtml(st.key)}">
+    <li class="station-card" data-key="${escapeHtml(st.key)}" id="station-${escapeHtml(st.key)}" tabindex="-1">
       <div class="station-head">
         <span class="station-pos" aria-hidden="true">${index + 1}</span>
         <input type="text" class="station-edit-name" value="${escapeHtml(st.name)}" maxlength="80" aria-label="Ort der Station ${index + 1}"${dis}>
         <input type="text" class="station-edit-note station-note" value="${escapeHtml(st.note)}" maxlength="60" aria-label="Datum oder Notiz zu Station ${index + 1}" placeholder="Datum oder Notiz"${dis}>
         <button type="button" class="btn btn-icon" data-action="remove-station" aria-label="Station ${index + 1} entfernen" title="Station entfernen – ihre Bilder kommen zu den allgemeinen Bildern">✕</button>
       </div>
-      <label class="station-report-label">
+      <label class="station-report-label"${readOnly && !st.report ? " hidden" : ""}>
         <span>Reisebericht / Notizen</span>
         <textarea class="station-report" rows="4" maxlength="20000" placeholder="Was war an diesem Ort besonders?"${dis}>${escapeHtml(st.report || "")}</textarea>
       </label>
@@ -130,12 +221,92 @@ function renderStationList(){
         </label>
         <button type="button" class="btn btn-secondary btn-small write-only" data-action="station-draw">🎨 Zeichnen</button>
         <button type="button" class="btn btn-secondary btn-small" data-action="station-slides" title="Bilder dieser Station als Dia-Show">▶ Dia-Show</button>
+        <button type="button" class="btn btn-ghost btn-small station-back" data-action="station-back" title="Zurück zur Liste aller Stationen – zur nächsten Dia-Show">↑ Zu den Positionen</button>
       </div>
     </li>
   `).join("");
   document.getElementById("allStationsSlideBtn").hidden = workingStations.length === 0;
-  renderImageList();
+  renderImageList();     // zeichnet auch die Positionen
 }
+
+/** Positionen: alle Stationen auf einen Blick - Knopf springt zur Station. */
+function renderStationIndex(){
+  const list = document.getElementById("stationIndex");
+  document.getElementById("stationIndexWrap").hidden = workingStations.length === 0 && readOnly;
+  list.innerHTML = workingStations.map((st, index) => {
+    const n = workingImages.filter(i => i.stationKey === st.key).length;
+    return `
+      <li>
+        <button type="button" class="station-index-item" data-goto="${escapeHtml(st.key)}" title="Zur Station ${index + 1}: ${escapeHtml(st.name)}">
+          <span class="station-pos" aria-hidden="true">${index + 1}</span>
+          <span class="station-index-text">
+            <span class="station-index-name">${escapeHtml(st.name || "Station")}</span>
+            ${st.note ? `<span class="station-index-note">${escapeHtml(st.note)}</span>` : ""}
+          </span>
+          <span class="station-index-count">${n ? `📷 ${n}` : ""}</span>
+          <span class="station-index-go" aria-hidden="true">Zur Station ↓</span>
+        </button>
+      </li>`;
+  }).join("") || `<li class="empty-state empty-state-small">Noch keine Stationen – unten eine anlegen${tripStartDateInput.value && tripEndDateInput.value ? " oder für jeden Tag eine" : ""}.</li>`;
+}
+
+document.getElementById("stationIndex").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-goto]");
+  if(!btn) return;
+  const card = document.getElementById(`station-${btn.dataset.goto}`);
+  if(!card) return;
+  card.scrollIntoView({ behavior: "smooth", block: "start" });
+  card.focus({ preventScroll: true });
+});
+
+/* Fuer jeden Tag von Ankunft bis Abflug eine Station ("Tag 1" ... mit Datum) */
+const MAX_DAY_STATIONS = 60;
+function tripDays(){
+  const start = tripStartDateInput.value, end = tripEndDateInput.value;
+  if(!start || !end || end < start) return [];
+  const days = [];
+  for(let d = parseDay(start); d <= parseDay(end) && days.length <= MAX_DAY_STATIONS; d.setDate(d.getDate() + 1)) days.push(new Date(d));
+  return days;
+}
+
+function missingDays(){
+  const notes = new Set(workingStations.map(st => st.note.trim()));
+  return tripDays().map((d, i) => ({ name: `Tag ${i + 1}`, note: shortDay(d) })).filter(x => !notes.has(x.note));
+}
+
+function updateDaysButton(){
+  const btn = document.getElementById("daysToStationsBtn");
+  const days = tripDays();
+  const missing = days.length && days.length <= MAX_DAY_STATIONS ? missingDays().length : 0;
+  btn.hidden = readOnly || !missing;
+  btn.textContent = missing === days.length ? `🗓 Für jeden Tag eine Station anlegen (${days.length})` : `🗓 Fehlende Tage als Stationen anlegen (${missing})`;
+}
+
+document.getElementById("daysToStationsBtn").addEventListener("click", async () => {
+  if(readOnly) return;
+  const missing = missingDays();
+  if(!missing.length) return;
+  if(!window.confirm(`${missing.length} Station(en) anlegen – ${missing[0].name} (${missing[0].note}) bis ${missing[missing.length - 1].name} (${missing[missing.length - 1].note})?`)) return;
+  const btn = document.getElementById("daysToStationsBtn");
+  btn.disabled = true;
+  for(const day of missing){
+    if(tripId){
+      try{
+        const saved = await API.post(`/trips/${enc(tripId)}/stations`, day);
+        workingStations.push({ key: saved.id, id: saved.id, name: saved.name, note: saved.note, report: "" });
+      }catch(err){
+        showStatus(`Station ${day.name} konnte nicht angelegt werden: ${err.message}`, "error");
+        break;
+      }
+    }else{
+      workingStations.push({ key: makeId(), id: null, name: day.name, note: day.note, report: "" });
+      dirty = true;
+    }
+  }
+  btn.disabled = false;
+  renderStationList();
+  showStatus(`${missing.length} Station(en) angelegt – über „Positionen“ springst du zu jedem Tag.`, "success");
+});
 
 stationList.addEventListener("input", (e) => {
   const st = stationByKey(e.target.closest("li.station-card")?.dataset.key);
@@ -143,6 +314,7 @@ stationList.addEventListener("input", (e) => {
   if(e.target.classList.contains("station-edit-name")) st.name = e.target.value;
   if(e.target.classList.contains("station-edit-note")) st.note = e.target.value;
   if(e.target.classList.contains("station-report")) st.report = e.target.value;
+  if(!e.target.classList.contains("station-report")){ renderStationIndex(); updateDaysButton(); }
 });
 
 stationList.addEventListener("click", (e) => {
@@ -152,7 +324,15 @@ stationList.addEventListener("click", (e) => {
   if(e.target.closest('button[data-action="remove-station"]') && !readOnly) removeStation(st);
   else if(e.target.closest('button[data-action="station-draw"]') && !readOnly) drawNewImage(st.key);
   else if(e.target.closest('button[data-action="station-slides"]')) playStation(st);
+  else if(e.target.closest('button[data-action="station-back"]')) backToPositions(st);
 });
+
+/** Zurueck zu den Positionen - der Knopf dieser Station bekommt den Fokus. */
+function backToPositions(st){
+  const wrap = document.getElementById("stationIndexWrap");
+  wrap.scrollIntoView({ behavior: "smooth", block: "start" });
+  wrap.querySelector(`button[data-goto="${CSS.escape(st.key)}"]`)?.focus({ preventScroll: true });
+}
 
 stationList.addEventListener("change", (e) => {
   if(!e.target.classList.contains("station-image-input")) return;
@@ -246,6 +426,8 @@ function renderImageList(focusKey){
   workingImages.forEach(img => { if(img.stationKey && !stationByKey(img.stationKey)) img.stationKey = null; });
   renderImageGroup(null);
   workingStations.forEach(st => renderImageGroup(st.key));
+  renderStationIndex();
+  renderHero();
   if(focusKey) imagesArea.querySelector(`.image-thumb[data-key="${CSS.escape(focusKey)}"]`)?.focus();
 }
 
@@ -260,6 +442,7 @@ function renderImageGroup(sk){
          title="${readOnly ? "Doppelklick: vergrößern" : "Ziehen: neu anordnen · Rechtsklick: Menü · Doppelklick: vergrößern"}">
       <img src="${escapeHtml(img.url || img.dataUrl)}" alt="${escapeHtml(img.name)}" loading="lazy" draggable="false">
       <button type="button" class="image-menu-btn" data-action="image-menu" aria-label="Menü für dieses Bild" aria-haspopup="menu">⋯</button>
+      ${img.id && img.id === coverImageId ? `<span class="image-cover-badge" title="Titelbild der Reise">★ Titelbild</span>` : ""}
       <div class="image-actions">
         <button type="button" class="image-edit" data-action="edit-drawing" title="${isEditableDrawing(img) ? "Im Zeichenblatt mit allen Objekten weiter bearbeiten" : "Im Zeichenblatt bearbeiten – z. B. einen Titel einfügen. Das Original bleibt erhalten."}">✎ Bearbeiten</button>
         ${img.hasOriginal ? `<button type="button" class="image-restore" data-action="restore-original" title="Alle Bearbeitungen verwerfen und das Originalbild wiederherstellen">↺ Original</button>` : ""}
@@ -339,6 +522,7 @@ imagesArea.addEventListener("click", (e) => {
   const job = uploadQueue.then(async () => {
     try{
       const restored = await API.post(`/images/${enc(entry.id)}/restore`, {});
+      if(entry.id === coverImageId) coverImageId = restored.id;
       Object.assign(entry, { id: restored.id, url: restored.url, name: restored.name, createdAt: restored.createdAt,
         hasScene: false, hasOriginal: false, originalName: null, saving: false });
       delete entry.scene;
@@ -428,6 +612,7 @@ async function uploadImage(entry, replaces, label){
       createdAt: entry.createdAt || undefined, replaces: replaces || undefined,
       stationId: station && station.id ? station.id : null
     });
+    if(replaces && replaces === coverImageId) coverImageId = saved.id;
     Object.assign(entry, { id: saved.id, url: saved.url, name: saved.name, hasScene: !!saved.hasScene,
       hasOriginal: !!saved.hasOriginal, originalName: saved.originalName || null,
       createdAt: saved.createdAt, isNew: false, saving: false });
@@ -476,7 +661,6 @@ async function createTripNow(){
   history.replaceState(null, "", `reise.html?id=${enc(trip.id)}`);
   // Stationen bekommen ihre Kennungen (gleiche Reihenfolge wie geschickt)
   workingStations.forEach((st, i) => { if(trip.stations[i]) st.id = trip.stations[i].id; });
-  detailHeading.textContent = trip.name;
   document.title = `Travelfy – ${trip.name}`;
   applyAccess();     // u.a. "Reise löschen" einblenden
   return trip;
@@ -703,6 +887,24 @@ function imagesReordered(focusKey, message){
   uploadQueue = job.catch(() => {});
 }
 
+/** Titelbild der Reise sofort setzen bzw. entfernen. */
+function setCover(imageId){
+  const before = coverImageId;
+  coverImageId = imageId;
+  renderImageList();
+  const job = uploadQueue.then(async () => {
+    try{
+      await API.put(`/trips/${enc(tripId)}/cover`, { imageId });
+      showStatus(imageId ? "Titelbild gesetzt – es erscheint oben im Kopfbereich." : "Titelbild entfernt – oben erscheint das erste Bild bzw. die Illustration.", "success");
+    }catch(err){
+      coverImageId = before;
+      renderImageList();
+      showStatus(`Titelbild konnte nicht gesetzt werden: ${err.message}`, "error");
+    }
+  });
+  uploadQueue = job.catch(() => {});
+}
+
 /* Kontextmenue: Rechtsklick, Taste "Kontextmenü"/Umschalt+F10 oder Knopf "⋯" */
 const imageMenu = document.createElement("div");
 imageMenu.className = "image-context-menu";
@@ -738,6 +940,7 @@ function openImageMenu(key, x, y){
         + workingStations.filter(st => st.key !== img.stationKey)
             .map(st => item(`station:${st.key}`, `→ Station ${workingStations.indexOf(st) + 1}: ${escapeHtml(st.name)}`)).join("") : "")
       + `<div class="image-context-sep" role="separator"></div>`
+      + (img.id && tripId ? (img.id === coverImageId ? item("cover-off", "☆ Nicht mehr Titelbild") : item("cover", "★ Als Titelbild verwenden")) : "")
       + item("edit", isEditableDrawing(img) ? "✎ Im Zeichenblatt bearbeiten" : "✎ Im Zeichenblatt bearbeiten (Titel …)")
       + (img.hasOriginal && img.id ? item("restore", "↺ Originalbild wiederherstellen") : "")
       + item("remove", "✕ Bild entfernen");
@@ -789,6 +992,7 @@ imageMenu.addEventListener("click", (e) => {
   const group = groupList(groupOf(img));
   const pos = group.indexOf(img);
   if(action.startsWith("station:")){ moveImageToStation(key, action.slice(8) || null); return; }
+  if(action === "cover" || action === "cover-off"){ setCover(action === "cover" ? img.id : null); return; }
   switch(action){
     case "zoom": openImageLightbox(key); break;
     case "first": moveImage(key, 0); break;
@@ -933,6 +1137,7 @@ function applyAccess(){
     tripOwnerInfo.textContent = `Erfasst von ${loadedTrip.createdByName || "unbekannt"}${hint}`;
     tripOwnerInfo.hidden = false;
   }
+  document.getElementById("tripLongText").closest("fieldset").hidden = readOnly && !tripLongTextInput.value.trim();
   renderCategoryList();
   renderStationList();
   renderImageList();   // Ziehen/Menue folgen den Rechten
@@ -959,13 +1164,15 @@ document.addEventListener("travelfy:modus", () => {
 });
 
 /* ---- Formular fuellen ---- */
-function fillForm(trip, categoryOptions){
+function fillForm(trip, options){
   loadedTrip = trip;
-  categoryOptionsList.innerHTML = categoryOptions.map(c => `<option value="${escapeHtml(c)}"></option>`).join("");
+  categoryOptionsList.innerHTML = options.map(c => `<option value="${escapeHtml(c)}"></option>`).join("");
+  categoryOptions = options;
 
   if(trip){
-    detailHeading.textContent = trip.name;
+    detailHeading.textContent = "Reise";
     document.title = `Travelfy – ${trip.name}`;
+    coverImageId = trip.coverImageId || null;
     tripNameInput.value = trip.name;
     tripShortDescInput.value = trip.shortDesc || "";
     tripDestinationInput.value = trip.destination || "";

@@ -24,7 +24,8 @@ const path = require("node:path");
 // 3: Bilddaten als Dateien im Bilder-Ordner, in der Tabelle nur noch Metadaten (images.file, images.scene_file)
 // 4: bearbeitete Fotos behalten ihr Original (images.original_file/_mime/_name) - wiederherstellbar
 // 5: Stationen mit eigenem Bericht (stations.report), Bilder gehoeren optional zu einer Station (images.station_id)
-const SCHEMA_VERSION = 5;
+// 6: Titelbild einer Reise (trips.cover_image_id) fuer den Kopfbereich der Detailseite
+const SCHEMA_VERSION = 6;
 // Hoechstgroesse des gespeicherten Zeichenblatt-Inhalts (Objekte samt eingesetzter Fotos)
 const MAX_SCENE_CHARS = 20 * 1024 * 1024;
 // Kennung dieser Anwendung in der Datenbank: eine fremde Datenbankdatei
@@ -86,6 +87,7 @@ CREATE TABLE IF NOT EXISTS trips (
   start_date  TEXT NOT NULL DEFAULT '',
   end_date    TEXT NOT NULL DEFAULT '',
   long_text   TEXT NOT NULL DEFAULT '',
+  cover_image_id TEXT,      -- Titelbild (Bild dieser Reise; NULL = erstes Bild bzw. Illustration)
   created_by  INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL
@@ -166,6 +168,9 @@ function open(file, options = {}) {
   for (const col of ["original_file", "original_mime", "original_name", "station_id"]) {
     if (!cols4.includes(col)) db.exec(`ALTER TABLE images ADD COLUMN ${col} TEXT`);
   }
+  // Schema 6: Titelbild der Reise
+  const tripCols = db.prepare("PRAGMA table_info(trips)").all().map((c) => c.name);
+  if (!tripCols.includes("cover_image_id")) db.exec("ALTER TABLE trips ADD COLUMN cover_image_id TEXT");
   // Schema 5: Bericht je Station
   const stationCols = db.prepare("PRAGMA table_info(stations)").all().map((c) => c.name);
   if (!stationCols.includes("report")) db.exec("ALTER TABLE stations ADD COLUMN report TEXT NOT NULL DEFAULT ''");
@@ -494,7 +499,8 @@ function getTrip(id) {
     SELECT t.id, t.name, t.short_desc AS shortDesc, t.destination,
            t.start_date AS startDate, t.end_date AS endDate, t.long_text AS longText,
            t.created_at AS createdAt, t.updated_at AS updatedAt,
-           t.created_by AS createdBy, a.username AS createdByName
+           t.created_by AS createdBy, a.username AS createdByName,
+           (SELECT g.id FROM images g WHERE g.id = t.cover_image_id AND g.trip_id = t.id) AS coverImageId
     FROM trips t LEFT JOIN accounts a ON a.id = t.created_by
     WHERE t.id = ?
   `).get(id);
@@ -547,6 +553,16 @@ function writeStations(tripId, stations) {
       insert.run(makeId(), tripId, name, note, report, index);   // leere neue Zeilen still verwerfen
     }
   });
+}
+
+/** Titelbild der Reise sofort setzen (Bild dieser Reise) oder entfernen (null). */
+function setCoverImage(tripId, imageId) {
+  const id = imageId == null || imageId === "" ? null : String(imageId);
+  if (id && !db.prepare("SELECT 1 FROM images WHERE id = ? AND trip_id = ?").get(id, tripId)) {
+    throw new HttpError(400, "Dieses Bild gehört nicht zur Reise.");
+  }
+  db.prepare("UPDATE trips SET cover_image_id = ?, updated_at = ? WHERE id = ?").run(id, nowIso(), tripId);
+  return { coverImageId: id };
 }
 
 /** Eine Station sofort anlegen (hinten angehaengt). */
@@ -818,6 +834,7 @@ function insertImage(tripId, input) {
   const id = makeId();
   // Erst die Dateien, dann der Datensatz - geht etwas schief, raeumt withSweep sie weg
   const { file, sceneFile } = storeImageFiles(id, mime, buf, scene);
+  if (old) db.prepare("UPDATE trips SET cover_image_id = ? WHERE id = ? AND cover_image_id = ?").run(id, tripId, old.id);
   db.prepare(
     `INSERT INTO images (id, trip_id, name, mime, bytes, file, scene_file, position, created_at, original_file, original_mime, original_name, station_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -856,6 +873,7 @@ function restoreOriginal(id) {
     catch { throw new HttpError(404, "Die Datei des Originalbildes fehlt auf dem Server."); }
     db.prepare("DELETE FROM images WHERE id = ?").run(row.id);
     const newId = makeId();
+    db.prepare("UPDATE trips SET cover_image_id = ? WHERE id = ? AND cover_image_id = ?").run(newId, row.tripId, row.id);
     db.prepare(
       "INSERT INTO images (id, trip_id, name, mime, bytes, file, scene_file, position, created_at, station_id) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)"
     ).run(newId, row.tripId, row.name || "", row.mime, bytes, row.file, row.position, row.createdAt, row.stationId);
@@ -1212,6 +1230,7 @@ module.exports = {
   deleteTrip,
   addImage,
   deleteImage,
+  setCoverImage,
   addStation,
   deleteStation,
   stationTripId,

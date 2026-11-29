@@ -314,6 +314,13 @@ const routes = [
     sendJson(res, 201, db.addImage(id, await readJson(req)));
   }, "write"],
 
+  // Titelbild der Reise sofort setzen: { imageId } (null = keins, dann erstes Bild bzw. Illustration)
+  ["PUT", /^\/api\/trips\/([^/]+)\/cover$/, async (req, res, ctx, id) => {
+    requireTripEdit(ctx, id);
+    const body = await readJson(req);
+    sendJson(res, 200, db.setCoverImage(id, body ? body.imageId : null));
+  }, "write"],
+
   /* ---- Stationen: sofort anlegen und entfernen (Bilder haengen daran) ---- */
   ["POST", /^\/api\/trips\/([^/]+)\/stations$/, async (req, res, ctx, id) => {
     requireTripEdit(ctx, id);

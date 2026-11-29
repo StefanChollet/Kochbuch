@@ -1058,3 +1058,109 @@ body{ padding-bottom: 2.4rem; }
   .station-head{ flex-wrap:wrap; }
   .station-head .station-note{ flex: 1 1 100%; max-width:none; margin-left:2.35rem; }
 }
+
+/* ===== Detailseite: Kopfbereich mit Titelbild / Ferien-Illustration ===== */
+.trip-hero{
+  position:relative; overflow:hidden; border-radius:14px;
+  min-height: 300px; display:flex; align-items:flex-end;
+  box-shadow: 0 10px 30px rgba(45,41,21,0.18);
+  isolation:isolate;
+}
+.trip-hero-media{
+  position:absolute; inset:0; z-index:-2;
+  background-color:#5bb7f0; background-size:cover; background-position:center;
+  transform: scale(1.02); transition: transform 8s ease-out;
+}
+.trip-hero:hover .trip-hero-media{ transform: scale(1.06); }
+.trip-hero-shade{
+  position:absolute; inset:0; z-index:-1;
+  background: linear-gradient(180deg, rgba(0,0,0,0) 25%, rgba(0,0,0,0.25) 55%, rgba(0,0,0,0.72) 100%);
+}
+.trip-hero-body{ padding: 1.4rem 1.6rem 1.5rem; color:#fff; width:100%; }
+.trip-hero-chips{ display:flex; flex-wrap:wrap; gap:.4rem; margin-bottom:.55rem; }
+.hero-chip{
+  display:inline-flex; align-items:center; gap:.3rem;
+  padding:.25rem .7rem; border-radius:999px;
+  background: rgba(255,255,255,0.92); color:#2d2915;
+  font-size:.82rem; font-weight:700; box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+}
+.hero-chip[hidden]{ display:none; }
+.hero-phase.phase-running{ background:#2e9e57; color:#fff; }
+.hero-phase.phase-future{ background: var(--primary); color:#2d2915; }
+.hero-phase.phase-past{ background: rgba(255,255,255,0.75); color:#4a4430; }
+.trip-hero .trip-hero-title{
+  margin:0; color:#fff; font-family: var(--font-display); font-weight:700;
+  font-size: clamp(1.7rem, 4vw, 2.6rem); line-height:1.1;
+  text-shadow: 0 2px 14px rgba(0,0,0,0.45);
+}
+.trip-hero-desc{ margin:.45rem 0 0; font-size:1.05rem; max-width: 46rem; text-shadow: 0 1px 8px rgba(0,0,0,0.5); }
+.trip-hero-facts{
+  list-style:none; margin:.9rem 0 0; padding:0;
+  display:flex; flex-wrap:wrap; gap:.45rem .6rem;
+}
+.trip-hero-facts li{
+  padding:.3rem .7rem; border-radius:8px;
+  background: rgba(0,0,0,0.35); backdrop-filter: blur(4px);
+  font-size:.9rem; font-weight:500;
+}
+.trip-hero-facts li[hidden]{ display:none; }
+.detail-head h2#detailHeading{ font-size:1.05rem; color: var(--ink-soft); }
+
+/* Eingabefelder nur beim Bearbeiten */
+.detail-form.is-readonly .edit-only{ display:none; }
+
+/* Reiseart-Kacheln */
+.category-tiles{ display:grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap:.45rem; margin-bottom:.7rem; }
+.category-tile{
+  display:flex; flex-direction:column; align-items:center; gap:.25rem;
+  padding:.6rem .4rem; border-radius:10px; cursor:pointer;
+  border:1.5px solid var(--line); background: var(--surface); color: var(--ink);
+  font: inherit; font-size:.8rem; font-weight:600; text-align:center;
+  transition: transform .12s, box-shadow .12s, border-color .12s;
+}
+.category-tile:hover{ transform: translateY(-2px); box-shadow: 0 4px 12px rgba(0,0,0,0.1); border-color: var(--accent); }
+.category-tile.is-selected{ border-color: var(--accent); background: var(--primary); box-shadow: 0 0 0 2px var(--accent) inset; }
+.category-tile-emoji{ font-size:1.7rem; line-height:1; }
+
+/* Positionen: alle Stationen auf einen Blick */
+.station-index-wrap{ margin:.4rem 0 1rem; }
+.station-index-wrap[hidden]{ display:none; }
+.station-index-title{ margin:0 0 .5rem; font-family: var(--font-display); font-size:1.05rem; color: var(--ink); }
+.station-index{ list-style:none; margin:0 0 .6rem; padding:0; display:flex; flex-direction:column; gap:.35rem; }
+.station-index-item{
+  width:100%; display:flex; align-items:center; gap:.7rem;
+  padding:.55rem .75rem; border-radius:10px; cursor:pointer;
+  border:1px solid var(--line); background: var(--surface); color: var(--ink);
+  font: inherit; text-align:left; transition: border-color .12s, transform .12s, box-shadow .12s;
+}
+.station-index-item:hover, .station-index-item:focus-visible{ border-color: var(--accent); transform: translateX(3px); box-shadow: 0 3px 10px rgba(0,0,0,0.08); outline:none; }
+.station-index-item .station-pos{
+  flex: 0 0 2rem; height:2rem; display:inline-flex; align-items:center; justify-content:center;
+  border-radius:50%; background: var(--primary); color: var(--accent-contrast); font-weight:700; font-size:.88rem;
+}
+.station-index-text{ flex:1 1 auto; min-width:0; display:flex; flex-direction:column; }
+.station-index-name{ font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.station-index-note{ font-size:.8rem; color: var(--ink-soft); }
+.station-index-count{ font-size:.8rem; color: var(--ink-soft); white-space:nowrap; }
+.station-index-go{ font-size:.8rem; font-weight:700; color: var(--accent); white-space:nowrap; }
+.station-card{ scroll-margin-top: 1rem; }
+.station-card:focus{ outline: 3px solid var(--primary); outline-offset: 3px; }
+.station-back{ margin-left:auto; }
+.image-cover-badge{
+  position:absolute; top:44px; left:6px; padding:.15rem .5rem; border-radius:999px;
+  background: var(--primary); color:#2d2915; font-size:.72rem; font-weight:700;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.25); pointer-events:none;
+}
+
+/* Nur ansehen: Stationsname wie eine Ueberschrift */
+.detail-form.is-readonly .station-edit-name:disabled,
+.detail-form.is-readonly .station-edit-note:disabled{
+  border-color: transparent; background: transparent; padding-left:.2rem;
+}
+.detail-form.is-readonly .station-edit-name:disabled{ font-family: var(--font-display); font-size:1.15rem; }
+
+@media (max-width: 640px){
+  .trip-hero{ min-height: 240px; }
+  .trip-hero-body{ padding: 1rem 1.1rem 1.1rem; }
+  .station-index-go{ display:none; }
+}
