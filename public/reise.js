@@ -34,8 +34,8 @@ let readOnly = false;
 let dirty = false;           // ungespeicherte Aenderungen -> Nachfrage beim Verlassen
 let leaving = false;         // gewollter Seitenwechsel (nach Speichern/Loeschen)
 let workingCategories = [];  // [{key, name}] - hoechstens ein Eintrag
-let workingStations = [];    // [{key, name, note}]
-let workingImages = [];      // gespeichert: {key, id, name, url} | neu: {key, name, dataUrl, isNew}
+let workingStations = [];    // [{key, id, name, note, report}] - id fehlt nur bei einer noch neuen Reise
+let workingImages = [];      // gespeichert: {key, id, name, url, stationKey} | neu: {key, name, dataUrl, isNew, stationKey}
 
 /* ---- Zurueck zur Uebersicht - immer die eigene Startseite ---- */
 function backToOverview(){
@@ -54,7 +54,7 @@ window.addEventListener("beforeunload", (e) => {
   if(dirty && !readOnly && !leaving){ e.preventDefault(); e.returnValue = ""; }
 });
 // Bild-Auswahl zaehlt nicht: Bilder werden sofort einzeln gespeichert.
-tripForm.addEventListener("input", (e) => { if(e.target !== imageInput) dirty = true; });
+tripForm.addEventListener("input", (e) => { if(!e.target.matches('input[type="file"]')) dirty = true; });
 
 /* ---- Reiseart ---- */
 function renderCategoryList(){
@@ -100,63 +100,161 @@ categoryNameInput.addEventListener("keydown", (e) => {
   takePendingCategory();
 });
 
-/* ---- Stationen ---- */
+/* ---- Stationen ----
+   Jede Station ist ein eigener Block: Ort, Datum/Notiz, eigener Reisebericht,
+   eigene Bilder (hochladen, zeichnen, bearbeiten, ordnen) und eine Dia-Show.
+   Anlegen und Entfernen gelten sofort (Bilder haengen an der Station);
+   Name, Notiz und Bericht werden mit "Speichern" gesichert. Beim Entfernen
+   werden die Bilder der Station zu allgemeinen Bildern. */
+const stationByKey = (key) => workingStations.find(st => st.key === key) || null;
+
 function renderStationList(){
   stationEmptyState.hidden = workingStations.length > 0;
+  const dis = readOnly ? " disabled" : "";
   stationList.innerHTML = workingStations.map((st, index) => `
-    <li class="item-row" data-key="${st.key}">
-      <span class="station-pos" aria-hidden="true">${index + 1}</span>
-      <input type="text" class="station-edit-name" value="${escapeHtml(st.name)}" maxlength="80" aria-label="Station ${index + 1}"${readOnly ? " disabled" : ""}>
-      <input type="text" class="station-edit-note station-note" value="${escapeHtml(st.note)}" maxlength="60" aria-label="Datum oder Notiz zu Station ${index + 1}"${readOnly ? " disabled" : ""}>
-      <button type="button" class="btn btn-icon" data-action="remove-station" aria-label="Station entfernen">✕</button>
+    <li class="station-card" data-key="${escapeHtml(st.key)}">
+      <div class="station-head">
+        <span class="station-pos" aria-hidden="true">${index + 1}</span>
+        <input type="text" class="station-edit-name" value="${escapeHtml(st.name)}" maxlength="80" aria-label="Ort der Station ${index + 1}"${dis}>
+        <input type="text" class="station-edit-note station-note" value="${escapeHtml(st.note)}" maxlength="60" aria-label="Datum oder Notiz zu Station ${index + 1}" placeholder="Datum oder Notiz"${dis}>
+        <button type="button" class="btn btn-icon" data-action="remove-station" aria-label="Station ${index + 1} entfernen" title="Station entfernen – ihre Bilder kommen zu den allgemeinen Bildern">✕</button>
+      </div>
+      <label class="station-report-label">
+        <span>Reisebericht / Notizen</span>
+        <textarea class="station-report" rows="4" maxlength="20000" placeholder="Was war an diesem Ort besonders?"${dis}>${escapeHtml(st.report || "")}</textarea>
+      </label>
+      <div class="image-list station-image-list" data-station="${escapeHtml(st.key)}"></div>
+      <div class="station-tools">
+        <label class="btn btn-secondary btn-small write-only station-upload">📷 Bilder hochladen
+          <input type="file" class="station-image-input" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" multiple hidden>
+        </label>
+        <button type="button" class="btn btn-secondary btn-small write-only" data-action="station-draw">🎨 Zeichnen</button>
+        <button type="button" class="btn btn-secondary btn-small" data-action="station-slides" title="Bilder dieser Station als Dia-Show">▶ Dia-Show</button>
+      </div>
     </li>
   `).join("");
+  document.getElementById("allStationsSlideBtn").hidden = workingStations.length === 0;
+  renderImageList();
 }
 
 stationList.addEventListener("input", (e) => {
-  const row = e.target.closest("li.item-row");
-  const st = row && workingStations.find(s => s.key === row.dataset.key);
+  const st = stationByKey(e.target.closest("li.station-card")?.dataset.key);
   if(!st) return;
   if(e.target.classList.contains("station-edit-name")) st.name = e.target.value;
   if(e.target.classList.contains("station-edit-note")) st.note = e.target.value;
+  if(e.target.classList.contains("station-report")) st.report = e.target.value;
 });
 
 stationList.addEventListener("click", (e) => {
-  if(!e.target.closest('button[data-action="remove-station"]')) return;
-  const row = e.target.closest("li.item-row");
-  workingStations = workingStations.filter(s => s.key !== row.dataset.key);
-  dirty = true;
-  renderStationList();
+  const card = e.target.closest("li.station-card");
+  const st = card && stationByKey(card.dataset.key);
+  if(!st) return;
+  if(e.target.closest('button[data-action="remove-station"]') && !readOnly) removeStation(st);
+  else if(e.target.closest('button[data-action="station-draw"]') && !readOnly) drawNewImage(st.key);
+  else if(e.target.closest('button[data-action="station-slides"]')) playStation(st);
 });
 
-function takePendingStation(){
+stationList.addEventListener("change", (e) => {
+  if(!e.target.classList.contains("station-image-input")) return;
+  addImageFiles(e.target.files, e.target.closest("li.station-card").dataset.key);
+  e.target.value = "";
+});
+
+/** Station entfernen: gespeicherte sofort (mit Rueckfrage), Bilder werden allgemein. */
+function removeStation(st){
+  const imgs = workingImages.filter(i => i.stationKey === st.key);
+  const note = imgs.length ? `\nIhre ${imgs.length} Bild(er) kommen zu den allgemeinen Bildern.` : "";
+  const toGeneral = () => { imgs.forEach(i => { i.stationKey = null; }); };
+  if(!st.id || !tripId){
+    workingStations = workingStations.filter(x => x !== st);
+    toGeneral();
+    renderStationList();
+    return;
+  }
+  if(!window.confirm(`Station „${st.name}“ entfernen?${note}`)) return;
+  const job = uploadQueue.then(async () => {
+    try{
+      await API.del(`/stations/${enc(st.id)}`);
+      workingStations = workingStations.filter(x => x !== st);
+      toGeneral();
+      renderStationList();
+      showStatus(`Station „${st.name}“ entfernt.${imgs.length ? " Ihre Bilder sind jetzt allgemeine Bilder." : ""}`, "success");
+    }catch(err){
+      showStatus(`Station konnte nicht entfernt werden: ${err.message}`, "error");
+    }
+  });
+  uploadQueue = job.catch(() => {});
+}
+
+/** Eingetippte Station uebernehmen - bei einer gespeicherten Reise sofort auf dem Server. */
+async function takePendingStation(){
   const name = stationNameInput.value.trim();
   const note = stationNoteInput.value.trim();
   if(!name) return "";
-  workingStations.push({ key: makeId(), name, note });
   stationNameInput.value = "";
   stationNoteInput.value = "";
-  dirty = true;
+  if(tripId){
+    try{
+      const saved = await API.post(`/trips/${enc(tripId)}/stations`, { name, note });
+      workingStations.push({ key: saved.id, id: saved.id, name: saved.name, note: saved.note, report: "" });
+      showStatus(`Station „${saved.name}“ angelegt – jetzt kannst du Bilder und einen Bericht dazufügen.`, "success");
+    }catch(err){
+      stationNameInput.value = name;
+      stationNoteInput.value = note;
+      showStatus(`Station konnte nicht angelegt werden: ${err.message}`, "error");
+      return "";
+    }
+  }else{
+    workingStations.push({ key: makeId(), id: null, name, note, report: "" });
+    dirty = true;
+  }
   renderStationList();
   return name;
 }
 
-document.getElementById("addStationBtn").addEventListener("click", () => {
-  if(takePendingStation()) stationNameInput.focus();
+document.getElementById("addStationBtn").addEventListener("click", async () => {
+  if(await takePendingStation()) stationNameInput.focus();
 });
-[stationNameInput, stationNoteInput].forEach(input => input.addEventListener("keydown", (e) => {
+[stationNameInput, stationNoteInput].forEach(input => input.addEventListener("keydown", async (e) => {
   if(e.key !== "Enter") return;
   e.preventDefault();
-  if(takePendingStation()) stationNameInput.focus();
+  if(await takePendingStation()) stationNameInput.focus();
 }));
 
 /* ---- Bilder ---- */
 /** Zeichenblatt mit gespeichertem Inhalt - laesst sich wieder bearbeiten. */
 const isEditableDrawing = (img) => !!(img.scene || img.hasScene);
 
+/* Bilder gehoeren zu einer Station (stationKey) oder sind allgemein (null).
+   Die Reihenfolge innerhalb jeder Gruppe ist die Reihenfolge in workingImages. */
+const imagesArea = tripForm;     // alle Bildlisten liegen im Formular (Ereignisse dort abfangen)
+const groupOf = (img) => img.stationKey || null;
+const groupList = (sk) => workingImages.filter(i => groupOf(i) === (sk || null));
+
+/** Neue Reihenfolge einer Gruppe in workingImages zurueckschreiben. */
+function setGroupOrder(sk, ordered){
+  let k = 0;
+  workingImages = workingImages.map(img => groupOf(img) === (sk || null) ? ordered[k++] : img);
+}
+
+function imageListFor(sk){
+  return sk ? stationList.querySelector(`.station-image-list[data-station="${CSS.escape(sk)}"]`) : imageListEl;
+}
+
 function renderImageList(focusKey){
-  const count = workingImages.length;
-  imageListEl.innerHTML = workingImages.map((img, i) => `
+  // Bild ohne (noch vorhandene) Station: allgemein
+  workingImages.forEach(img => { if(img.stationKey && !stationByKey(img.stationKey)) img.stationKey = null; });
+  renderImageGroup(null);
+  workingStations.forEach(st => renderImageGroup(st.key));
+  if(focusKey) imagesArea.querySelector(`.image-thumb[data-key="${CSS.escape(focusKey)}"]`)?.focus();
+}
+
+function renderImageGroup(sk){
+  const listEl = imageListFor(sk);
+  if(!listEl) return;
+  const group = groupList(sk);
+  const count = group.length;
+  listEl.innerHTML = group.map((img, i) => `
     <div class="image-thumb" data-key="${img.key}" tabindex="0" draggable="${readOnly ? "false" : "true"}"
          aria-label="Bild ${i + 1} von ${count}: ${escapeHtml(img.name)}"
          title="${readOnly ? "Doppelklick: vergrößern" : "Ziehen: neu anordnen · Rechtsklick: Menü · Doppelklick: vergrößern"}">
@@ -171,8 +269,7 @@ function renderImageList(focusKey){
         : img.saving ? `<span class="image-state is-saving" role="status">Speichert…</span>`
         : img.isNew ? `<span class="image-state is-pending" title="Wird mit „Speichern“ in der Reise gesichert">nicht gespeichert</span>` : ""}
     </div>
-  `).join("");
-  if(focusKey) imageListEl.querySelector(`.image-thumb[data-key="${CSS.escape(focusKey)}"]`)?.focus();
+  `).join("") || (sk ? `<p class="empty-state empty-state-small">Noch keine Bilder bei dieser Station.</p>` : "");
 }
 
 /** Zeitpunkt, zu dem ein gespeichertes Bild entstand: Erstellzeit oder Zeitstempel in der id. */
@@ -185,7 +282,7 @@ function imageTime(img){
 /* Zeichenblatt wieder bearbeiten: Inhalt laden, Zeichenblatt oeffnen, das
    Ergebnis ersetzt das bisherige Bild an derselben Stelle und behaelt
    seine Erstellzeit (Reihenfolge in der Dia-Show bleibt). */
-imageListEl.addEventListener("click", async (e) => {
+imagesArea.addEventListener("click", async (e) => {
   const editBtn = e.target.closest('button[data-action="edit-drawing"]');
   if(!editBtn || readOnly) return;
   const key = editBtn.closest(".image-thumb").dataset.key;
@@ -211,7 +308,7 @@ imageListEl.addEventListener("click", async (e) => {
   Zeichnen.open(({ name, dataUrl, scene: newScene }) => {
     const idx = workingImages.findIndex(i => i.key === key);
     if(idx === -1) return;
-    const entry = { key: makeId(), name, dataUrl, scene: newScene, isNew: true,
+    const entry = { key: makeId(), name, dataUrl, scene: newScene, isNew: true, stationKey: original.stationKey || null,
       createdAt: time ? new Date(time).toISOString() : undefined };
     workingImages[idx] = entry;
     renderImageList();
@@ -231,7 +328,7 @@ function blobToDataUrl(blob){
 }
 
 /* Original wiederherstellen: alle Bearbeitungen eines Fotos verwerfen (sofort, mit Rueckfrage). */
-imageListEl.addEventListener("click", (e) => {
+imagesArea.addEventListener("click", (e) => {
   if(!e.target.closest('button[data-action="restore-original"]') || readOnly) return;
   const key = e.target.closest(".image-thumb").dataset.key;
   const entry = workingImages.find(i => i.key === key);
@@ -259,7 +356,7 @@ imageListEl.addEventListener("click", (e) => {
 
 /* Entfernen: gespeicherte Bilder werden sofort endgueltig geloescht (mit
    Rueckfrage); laeuft gerade noch ihr Upload, wird danach geloescht. */
-imageListEl.addEventListener("click", (e) => {
+imagesArea.addEventListener("click", (e) => {
   if(!e.target.closest('button[data-action="remove-image"]') || readOnly) return;
   const key = e.target.closest(".image-thumb").dataset.key;
   const entry = workingImages.find(i => i.key === key);
@@ -313,20 +410,23 @@ async function uploadImage(entry, replaces, label){
   if(!workingImages.includes(entry)) return;
   try{
     if(!tripId){
-      const created = await createTripWithImages();
-      if(created){
-        showStatus(`${label} gespeichert – die Reise „${created.name}“ wurde dabei angelegt.`, "success");
-      }else{
+      const created = await createTripNow();
+      if(!created){
         entry.saving = false;
         dirty = true;
         renderImageList();
         showStatus(`${label} vorgemerkt – bitte einen Reisenamen eingeben, dann wird es mit „Speichern“ dauerhaft gesichert.`, "info");
+        return;
       }
-      return;
+      showStatus(`Die Reise „${created.name}“ wurde angelegt.`, "success");
+      // Weitere vorgemerkte Bilder hinterher speichern
+      workingImages.filter(i => i !== entry && i.isNew && !i.saving && i.dataUrl).forEach(i => storeImageNow(i, null, "Bild"));
     }
+    const station = entry.stationKey ? stationByKey(entry.stationKey) : null;
     const saved = await API.post(`/trips/${enc(tripId)}/images`, {
       name: entry.name, dataUrl: entry.dataUrl, scene: entry.scene || undefined,
-      createdAt: entry.createdAt || undefined, replaces: replaces || undefined
+      createdAt: entry.createdAt || undefined, replaces: replaces || undefined,
+      stationId: station && station.id ? station.id : null
     });
     Object.assign(entry, { id: saved.id, url: saved.url, name: saved.name, hasScene: !!saved.hasScene,
       hasOriginal: !!saved.hasOriginal, originalName: saved.originalName || null,
@@ -346,15 +446,10 @@ async function uploadImage(entry, replaces, label){
 
 /**
  * Formularinhalt als Reise-Daten (fuer Speichern und das automatische Anlegen).
- * Bestehende Reise: Bilder sind schon einzeln gespeichert - mit geht nur, was
- * noch vorgemerkt ist (addImages); Speichern loescht nie ein Bild.
- * Neue Reise: alle (vorgemerkten) Bilder als Liste.
+ * Bilder gehen nie mit - sie werden einzeln und sofort gespeichert; Speichern
+ * loescht nie ein Bild. Stationen mit Kennung werden geaendert, neue angelegt.
  */
 function tripPayload(){
-  const asNew = (img) => ({ name: img.name, dataUrl: img.dataUrl, scene: img.scene || undefined, createdAt: img.createdAt || undefined });
-  const imagesPart = tripId
-    ? { addImages: workingImages.filter(img => img.isNew && img.dataUrl).map(asNew) }
-    : { images: workingImages.filter(img => img.dataUrl).map(asNew) };
   return {
     name: tripNameInput.value.trim(),
     shortDesc: tripShortDescInput.value.trim(),
@@ -363,48 +458,39 @@ function tripPayload(){
     endDate: tripEndDateInput.value,
     longText: tripLongTextInput.value,
     categories: workingCategories.map(c => c.name),
-    stations: workingStations.map(s => ({ name: s.name, note: s.note })),
-    ...imagesPart
+    stations: workingStations.map(s => ({ id: s.id || undefined, name: s.name, note: s.note, report: s.report || "" })),
   };
 }
 
 /**
- * Neue Reise beim ersten Bild anlegen (samt allen vorgemerkten Bildern),
- * sofern sie schon einen Namen hat. Danach ist die Seite eine normale
+ * Neue Reise anlegen (samt Stationen), sobald sie einen Namen hat - beim
+ * ersten Bild oder mit "Speichern". Danach ist die Seite eine normale
  * Bearbeiten-Seite (Adresse mit ?id=). Ohne Namen: null.
  */
-async function createTripWithImages(){
+async function createTripNow(){
   if(!tripNameInput.value.trim()) return null;
   if(tripStartDateInput.value && tripEndDateInput.value && tripEndDateInput.value < tripStartDateInput.value) return null;
-  const sent = [...workingImages];
   const trip = await API.post("/trips", tripPayload());
   tripId = trip.id;
-  loadedTrip = trip;
+  loadedTrip = { ...trip, canEdit: true };    // selbst angelegt
   history.replaceState(null, "", `reise.html?id=${enc(trip.id)}`);
-  // Der Server speichert die Bilder in der geschickten Reihenfolge
-  sent.forEach((entry, i) => {
-    const img = trip.images[i];
-    if(!img) return;
-    Object.assign(entry, { id: img.id, url: img.url, name: img.name, hasScene: !!img.hasScene,
-      createdAt: img.createdAt, isNew: false, saving: false });
-    delete entry.dataUrl;
-    delete entry.scene;
-  });
+  // Stationen bekommen ihre Kennungen (gleiche Reihenfolge wie geschickt)
+  workingStations.forEach((st, i) => { if(trip.stations[i]) st.id = trip.stations[i].id; });
   detailHeading.textContent = trip.name;
   document.title = `Travelfy – ${trip.name}`;
-  dirty = workingImages.some(i => i.isNew);
   applyAccess();     // u.a. "Reise löschen" einblenden
   return trip;
 }
 
 const pendingImageReads = new Set();
 
-imageInput.addEventListener("change", () => {
-  Array.from(imageInput.files || []).forEach(file => {
+/** Dateien einlesen und sofort speichern - in eine Station (stationKey) oder allgemein (null). */
+function addImageFiles(files, stationKey){
+  Array.from(files || []).forEach(file => {
     const read = new Promise(resolve => {
       const reader = new FileReader();
       reader.onload = () => {
-        const entry = { key: makeId(), name: file.name, dataUrl: reader.result, isNew: true };
+        const entry = { key: makeId(), name: file.name, dataUrl: reader.result, isNew: true, stationKey: stationKey || null };
         workingImages.push(entry);
         renderImageList();
         storeImageNow(entry, null, "Foto");
@@ -419,28 +505,80 @@ imageInput.addEventListener("change", () => {
     pendingImageReads.add(read);
     read.then(() => pendingImageReads.delete(read));
   });
+}
+
+imageInput.addEventListener("change", () => {
+  addImageFiles(imageInput.files, null);
   imageInput.value = "";
 });
 
-/* ---- Zeichenblatt: die fertige Zeichnung wird ein neues Bild der Reise ---- */
-document.getElementById("drawBtn").addEventListener("click", () => {
-  if(readOnly) return;
+/** Leeres Zeichenblatt - die fertige Zeichnung wird ein Bild der Station bzw. der Reise. */
+function drawNewImage(stationKey){
   Zeichnen.open(({ name, dataUrl, scene }) => {
-    const entry = { key: makeId(), name, dataUrl, scene, isNew: true };
+    const entry = { key: makeId(), name, dataUrl, scene, isNew: true, stationKey: stationKey || null };
     workingImages.push(entry);
     renderImageList();
     storeImageNow(entry, null, "Zeichnung");
   });
-});
+}
+
+document.getElementById("drawBtn").addEventListener("click", () => { if(!readOnly) drawNewImage(null); });
 
 /* ---- Dia-Show: alle Bilder der Reise in der Reihenfolge des Blocks "Bilder" ----
    Wer chronologisch moechte, sortiert vorher per Kontextmenue "Älteste zuerst".
    Auch ungespeicherte Aenderungen der Reihenfolge gelten schon. */
+const toSlide = (img) => ({ src: img.url || img.dataUrl, name: img.name });
+
+/** Alle Bilder der Reise: allgemeine, dann Station fuer Station. */
 function slideList(){
-  return workingImages.map(img => ({ src: img.url || img.dataUrl, name: img.name }));
+  return [...groupList(null), ...workingStations.flatMap(st => groupList(st.key))].map(toSlide);
+}
+
+/** Titelfolie einer Station (Nummer, Ort, Datum/Notiz) als Bild. */
+function stationTitleSlide(st){
+  const index = workingStations.indexOf(st) + 1;
+  const c = document.createElement("canvas");
+  c.width = 1600; c.height = 1000;
+  const g = c.getContext("2d");
+  const grad = g.createLinearGradient(0, 0, 1600, 1000);
+  grad.addColorStop(0, "#2d2915"); grad.addColorStop(1, "#5a4a12");
+  g.fillStyle = grad; g.fillRect(0, 0, 1600, 1000);
+  g.textAlign = "center";
+  g.fillStyle = "#f5c518";
+  g.font = "600 46px 'IBM Plex Sans', system-ui, sans-serif";
+  g.fillText(`Station ${index}`, 800, 400);
+  g.fillStyle = "#ffffff";
+  let size = 110;
+  g.font = `700 ${size}px 'Source Serif 4', Georgia, serif`;
+  while(g.measureText(st.name).width > 1400 && size > 40){ size -= 6; g.font = `700 ${size}px 'Source Serif 4', Georgia, serif`; }
+  g.fillText(st.name, 800, 540);
+  if(st.note){
+    g.fillStyle = "#e9ddaa";
+    g.font = "400 48px 'IBM Plex Sans', system-ui, sans-serif";
+    g.fillText(st.note, 800, 640);
+  }
+  return { src: c.toDataURL("image/jpeg", 0.9), name: `Station ${index}: ${st.name}` };
+}
+
+/** Dia-Show einer Station: Titelfolie, dann ihre Bilder. */
+function playStation(st){
+  const imgs = groupList(st.key);
+  if(!imgs.length){ showStatus(`Station „${st.name}“ hat noch keine Bilder.`, "info"); return; }
+  Diashow.open([stationTitleSlide(st), ...imgs.map(toSlide)]);
+}
+
+/** Dia-Show aller Stationen nacheinander, jede mit ihrer Titelfolie. */
+function playAllStations(){
+  const slides = workingStations.flatMap(st => {
+    const imgs = groupList(st.key);
+    return imgs.length ? [stationTitleSlide(st), ...imgs.map(toSlide)] : [];
+  });
+  if(!slides.length){ showStatus("Die Stationen haben noch keine Bilder.", "info"); return; }
+  Diashow.open(slides);
 }
 
 document.getElementById("slideBtn").addEventListener("click", () => Diashow.open(slideList()));
+document.getElementById("allStationsSlideBtn").addEventListener("click", playAllStations);
 
 /* ---- Lightbox ---- */
 const imageLightbox = document.getElementById("imageLightbox");
@@ -459,7 +597,7 @@ function openImageLightbox(key){
   imageLightbox.hidden = false;
 }
 
-imageListEl.addEventListener("dblclick", (e) => {
+imagesArea.addEventListener("dblclick", (e) => {
   if(!e.target.closest(".image-thumb img")) return;
   openImageLightbox(e.target.closest(".image-thumb").dataset.key);
 });
@@ -473,21 +611,55 @@ document.addEventListener("keydown", (e) => {
    Die Reihenfolge der Liste ist die gespeicherte Reihenfolge (Spalte
    images.position); sie wird wie alles andere mit "Speichern" gesichert. */
 
-/** Bild von Platz `from` an Platz `to` verschieben (Indizes in der neuen Liste). */
+/** Bild innerhalb seiner Gruppe (Station bzw. allgemein) an Platz `to` verschieben. */
 function moveImage(key, to){
-  const from = workingImages.findIndex(i => i.key === key);
-  if(from < 0) return;
-  to = Math.max(0, Math.min(workingImages.length - 1, to));
+  const img = workingImages.find(i => i.key === key);
+  if(!img) return;
+  const group = groupList(groupOf(img));
+  const from = group.indexOf(img);
+  to = Math.max(0, Math.min(group.length - 1, to));
   if(to === from) return;
-  const [img] = workingImages.splice(from, 1);
-  workingImages.splice(to, 0, img);
+  group.splice(from, 1);
+  group.splice(to, 0, img);
+  setGroupOrder(groupOf(img), group);
   imagesReordered(key, `Bild an Platz ${to + 1} verschoben`);
 }
 
-/** Alle Bilder sortieren. Ohne Zeit (noch nicht gespeichert) kommen ans Ende. */
-function sortImages(mode){
+/** Bild einer anderen Station (oder keiner) zuordnen - sofort; optional an Platz `index`. */
+function moveImageToStation(key, stationKey, index = null){
+  const img = workingImages.find(i => i.key === key);
+  if(!img || groupOf(img) === (stationKey || null)) return;
+  const target = stationKey ? stationByKey(stationKey) : null;
+  img.stationKey = stationKey || null;
+  // ans Ende der neuen Gruppe, dann ggf. an den gewuenschten Platz
+  workingImages = [...workingImages.filter(i => i !== img), img];
+  if(index !== null){
+    const group = groupList(stationKey).filter(i => i !== img);
+    group.splice(Math.max(0, Math.min(group.length, index)), 0, img);
+    setGroupOrder(stationKey, group);
+  }
+  renderImageList(key);
+  const where = target ? `Station „${target.name}“` : "allgemeine Bilder";
+  if(!img.id || !tripId){ showStatus(`Bild zu ${where} verschoben.`, "success"); return; }
+  const job = uploadQueue.then(async () => {
+    try{
+      await API.put(`/images/${enc(img.id)}/station`, { stationId: target ? target.id : null });
+      showStatus(`Bild zu ${where} verschoben – gespeichert.`, "success");
+    }catch(err){
+      showStatus(`Bild konnte nicht verschoben werden: ${err.message}`, "error");
+    }
+  });
+  uploadQueue = job.catch(() => {});
+  if(index !== null) imagesReordered(key, `Bild zu ${where} verschoben`);
+}
+
+/** Bilder einer Gruppe sortieren. Ohne Zeit (noch nicht gespeichert) kommen ans Ende. */
+function sortImages(mode, key){
+  const sample = workingImages.find(i => i.key === key);
+  const sk = sample ? groupOf(sample) : null;
   const collator = new Intl.Collator("de", { numeric: true, sensitivity: "base" });
-  const list = workingImages.map((img, pos) => ({ img, pos, t: imageTime(img) }));
+  const groupNow = groupList(sk);
+  const list = groupNow.map((img, pos) => ({ img, pos, t: imageTime(img) }));
   const byTime = (dir) => (a, b) => {
     if(a.t === null || b.t === null) return (a.t === null) - (b.t === null) || a.pos - b.pos;
     return dir * (a.t - b.t) || a.pos - b.pos;
@@ -501,8 +673,8 @@ function sortImages(mode){
   };
   const [cmp, label] = sorters[mode];
   const sorted = list.sort(cmp).map(x => x.img);
-  const changed = sorted.some((img, i) => img !== workingImages[i]);
-  workingImages = sorted;
+  const changed = sorted.some((img, i) => img !== groupNow[i]);
+  setGroupOrder(sk, sorted);
   if(changed) imagesReordered(null, `Bilder sortiert (${label})`);
   else showStatus(`Die Bilder sind schon so sortiert (${label}).`, "info");
 }
@@ -541,10 +713,11 @@ document.body.appendChild(imageMenu);
 let imageMenuKey = null;
 
 function openImageMenu(key, x, y){
-  const pos = workingImages.findIndex(i => i.key === key);
-  if(pos < 0) return;
-  const last = workingImages.length - 1;
-  const img = workingImages[pos];
+  const img = workingImages.find(i => i.key === key);
+  if(!img) return;
+  const group = groupList(groupOf(img));
+  const pos = group.indexOf(img);
+  const last = group.length - 1;
   const item = (action, label, disabled = false) =>
     `<button type="button" role="menuitem" data-menu="${action}"${disabled ? " disabled" : ""}>${label}</button>`;
   const head = (label) => `<div class="image-context-head" role="presentation">${label}</div>`;
@@ -555,11 +728,15 @@ function openImageMenu(key, x, y){
       + item("prev", "← Einen Platz nach vorne", pos === 0)
       + item("next", "→ Einen Platz nach hinten", pos === last)
       + item("last", "⇥ Ans Ende", pos === last)
-      + head("Alle Bilder sortieren")
+      + head(img.stationKey ? "Bilder dieser Station sortieren" : "Allgemeine Bilder sortieren")
       + item("time-asc", "Älteste zuerst", last < 1)
       + item("time-desc", "Neueste zuerst", last < 1)
       + item("name-asc", "Name A–Z", last < 1)
       + item("name-desc", "Name Z–A", last < 1)
+      + (workingStations.length ? head("Zuordnen")
+        + (img.stationKey ? item("station:", "→ Allgemeine Bilder (ohne Station)") : "")
+        + workingStations.filter(st => st.key !== img.stationKey)
+            .map(st => item(`station:${st.key}`, `→ Station ${workingStations.indexOf(st) + 1}: ${escapeHtml(st.name)}`)).join("") : "")
       + `<div class="image-context-sep" role="separator"></div>`
       + item("edit", isEditableDrawing(img) ? "✎ Im Zeichenblatt bearbeiten" : "✎ Im Zeichenblatt bearbeiten (Titel …)")
       + (img.hasOriginal && img.id ? item("restore", "↺ Originalbild wiederherstellen") : "")
@@ -580,10 +757,10 @@ function closeImageMenu(refocus){
   imageMenu.hidden = true;
   const key = imageMenuKey;
   imageMenuKey = null;
-  if(refocus && key) imageListEl.querySelector(`.image-thumb[data-key="${CSS.escape(key)}"]`)?.focus();
+  if(refocus && key) imagesArea.querySelector(`.image-thumb[data-key="${CSS.escape(key)}"]`)?.focus();
 }
 
-imageListEl.addEventListener("contextmenu", (e) => {
+imagesArea.addEventListener("contextmenu", (e) => {
   const thumb = e.target.closest(".image-thumb");
   if(!thumb) return;
   e.preventDefault();
@@ -593,7 +770,7 @@ imageListEl.addEventListener("contextmenu", (e) => {
   openImageMenu(thumb.dataset.key, x, y);
 });
 
-imageListEl.addEventListener("click", (e) => {
+imagesArea.addEventListener("click", (e) => {
   const btn = e.target.closest('button[data-action="image-menu"]');
   if(!btn) return;
   e.stopPropagation();
@@ -605,20 +782,23 @@ imageMenu.addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-menu]");
   if(!btn || btn.disabled) return;
   const key = imageMenuKey;
-  const pos = workingImages.findIndex(i => i.key === key);
+  const img = workingImages.find(i => i.key === key);
   const action = btn.dataset.menu;
   closeImageMenu(action === "zoom");
-  if(pos < 0) return;
+  if(!img) return;
+  const group = groupList(groupOf(img));
+  const pos = group.indexOf(img);
+  if(action.startsWith("station:")){ moveImageToStation(key, action.slice(8) || null); return; }
   switch(action){
     case "zoom": openImageLightbox(key); break;
     case "first": moveImage(key, 0); break;
     case "prev": moveImage(key, pos - 1); break;
     case "next": moveImage(key, pos + 1); break;
-    case "last": moveImage(key, workingImages.length - 1); break;
-    case "edit": imageListEl.querySelector(`.image-thumb[data-key="${CSS.escape(key)}"] [data-action="edit-drawing"]`)?.click(); break;
-    case "restore": imageListEl.querySelector(`.image-thumb[data-key="${CSS.escape(key)}"] [data-action="restore-original"]`)?.click(); break;
-    case "remove": imageListEl.querySelector(`.image-thumb[data-key="${CSS.escape(key)}"] [data-action="remove-image"]`)?.click(); break;
-    default: sortImages(action);
+    case "last": moveImage(key, group.length - 1); break;
+    case "edit": imagesArea.querySelector(`.image-thumb[data-key="${CSS.escape(key)}"] [data-action="edit-drawing"]`)?.click(); break;
+    case "restore": imagesArea.querySelector(`.image-thumb[data-key="${CSS.escape(key)}"] [data-action="restore-original"]`)?.click(); break;
+    case "remove": imagesArea.querySelector(`.image-thumb[data-key="${CSS.escape(key)}"] [data-action="remove-image"]`)?.click(); break;
+    default: sortImages(action, key);
   }
 });
 
@@ -639,14 +819,17 @@ window.addEventListener("resize", () => closeImageMenu(false));
 document.addEventListener("scroll", () => closeImageMenu(false), true);
 
 /* Tastatur am Bild: Enter vergroessert, Alt+Pfeil verschiebt, Pos1/Ende mit Alt an Anfang/Ende */
-imageListEl.addEventListener("keydown", (e) => {
+imagesArea.addEventListener("keydown", (e) => {
   const thumb = e.target.closest(".image-thumb");
   if(!thumb || e.target !== thumb) return;
   const key = thumb.dataset.key;
-  const pos = workingImages.findIndex(i => i.key === key);
+  const img = workingImages.find(i => i.key === key);
+  if(!img) return;
+  const group = groupList(groupOf(img));
+  const pos = group.indexOf(img);
   if(e.key === "Enter"){ e.preventDefault(); openImageLightbox(key); return; }
   if(readOnly || !e.altKey) return;
-  const target = { ArrowLeft: pos - 1, ArrowUp: pos - 1, ArrowRight: pos + 1, ArrowDown: pos + 1, Home: 0, End: workingImages.length - 1 }[e.key];
+  const target = { ArrowLeft: pos - 1, ArrowUp: pos - 1, ArrowRight: pos + 1, ArrowDown: pos + 1, Home: 0, End: group.length - 1 }[e.key];
   if(target === undefined) return;
   e.preventDefault();
   moveImage(key, target);
@@ -657,12 +840,15 @@ const DRAG_TYPE = "application/x-travelfy-image";
 let dragKey = null;
 
 function clearDropMarks(){
-  imageListEl.querySelectorAll(".is-drop-before, .is-drop-after").forEach(el => el.classList.remove("is-drop-before", "is-drop-after"));
+  imagesArea.querySelectorAll(".is-drop-before, .is-drop-after, .is-drop-list").forEach(el => el.classList.remove("is-drop-before", "is-drop-after", "is-drop-list"));
 }
 
-/** Einfuegeplatz (Index in der Liste ohne das gezogene Bild) und Markierung zum Zeiger. */
-function dropTarget(e){
-  const thumbs = [...imageListEl.querySelectorAll(".image-thumb")].filter(t => t.dataset.key !== dragKey);
+/** Ziel-Liste unter dem Zeiger (allgemein oder eine Station). */
+const dropListOf = (e) => e.target.closest?.(".image-list");
+
+/** Einfuegeplatz (Index in der Ziel-Liste ohne das gezogene Bild) und Markierung zum Zeiger. */
+function dropTarget(e, listEl){
+  const thumbs = [...listEl.querySelectorAll(".image-thumb")].filter(t => t.dataset.key !== dragKey);
   if(!thumbs.length) return { index: 0, thumb: null, after: false };
   // Naechstes Bild zum Zeiger; links/rechts der Mitte entscheidet vorher/nachher
   let best = null, bestDist = Infinity;
@@ -678,7 +864,7 @@ function dropTarget(e){
   return { index: thumbs.indexOf(best) + (after ? 1 : 0), thumb: best, after };
 }
 
-imageListEl.addEventListener("dragstart", (e) => {
+imagesArea.addEventListener("dragstart", (e) => {
   const thumb = e.target.closest?.(".image-thumb");
   if(!thumb || readOnly){ return; }
   dragKey = thumb.dataset.key;
@@ -690,32 +876,40 @@ imageListEl.addEventListener("dragstart", (e) => {
   requestAnimationFrame(() => thumb.classList.add("is-dragging"));
 });
 
-imageListEl.addEventListener("dragover", (e) => {
+imagesArea.addEventListener("dragover", (e) => {
   if(!dragKey || !e.dataTransfer.types.includes(DRAG_TYPE)) return;
   e.preventDefault();
+  const listEl = dropListOf(e);
+  if(!listEl) return;
   e.dataTransfer.dropEffect = "move";
-  const t = dropTarget(e);
+  const t = dropTarget(e, listEl);
   clearDropMarks();
-  t.thumb?.classList.add(t.after ? "is-drop-after" : "is-drop-before");
+  if(t.thumb) t.thumb.classList.add(t.after ? "is-drop-after" : "is-drop-before");
+  else listEl.classList.add("is-drop-list");
 });
 
-imageListEl.addEventListener("dragleave", (e) => {
-  if(!imageListEl.contains(e.relatedTarget)) clearDropMarks();
+imagesArea.addEventListener("dragleave", (e) => {
+  if(!imagesArea.contains(e.relatedTarget)) clearDropMarks();
 });
 
-imageListEl.addEventListener("drop", (e) => {
+imagesArea.addEventListener("drop", (e) => {
   if(!dragKey || !e.dataTransfer.types.includes(DRAG_TYPE)) return;
+  const listEl = dropListOf(e);
+  if(!listEl) return;
   e.preventDefault();
   const key = dragKey;
-  const { index } = dropTarget(e);
+  const { index } = dropTarget(e, listEl);
   clearDropMarks();
-  moveImage(key, index);
+  const targetStation = listEl.dataset.station || null;
+  const img = workingImages.find(i => i.key === key);
+  if(img && groupOf(img) !== targetStation) moveImageToStation(key, targetStation, index);
+  else moveImage(key, index);
 });
 
-imageListEl.addEventListener("dragend", () => {
+imagesArea.addEventListener("dragend", () => {
   dragKey = null;
   clearDropMarks();
-  imageListEl.querySelectorAll(".is-dragging").forEach(el => el.classList.remove("is-dragging"));
+  imagesArea.querySelectorAll(".is-dragging").forEach(el => el.classList.remove("is-dragging"));
 });
 
 /* ---- Rechte: Rolle + Ampel ---- */
@@ -723,14 +917,18 @@ let loadedTrip = null;
 
 /** Felder sperren oder freigeben - beim Laden und bei jedem Wechsel der Ampel. */
 function applyAccess(){
-  readOnly = !canWrite();
+  // Bearbeiten nur mit Ampel Gruen UND wenn der Server diese Reise freigibt
+  // (eigene, nicht vergangene Reise bzw. Admin). Neue Reise: Erfassen-Recht.
+  readOnly = !canWrite() || (!!loadedTrip && !loadedTrip.canEdit);
+  document.body.classList.toggle("is-readonly", readOnly);
   tripForm.classList.toggle("is-readonly", readOnly);
   tripForm.querySelectorAll("input, textarea, select").forEach(el => { el.disabled = readOnly; });
   cancelBtn.textContent = readOnly ? "Schliessen" : "Abbrechen";
   saveTripBtn.hidden = readOnly;
   deleteTripBtn.hidden = readOnly || !loadedTrip;
   if(loadedTrip){
-    const hint = !currentUser.canWrite ? " – du hast nur Leserechte."
+    const hint = !currentUser ? " – ohne Anmeldung: nur ansehen."
+      : !loadedTrip.canEdit ? (loadedTrip.phase === "past" ? " – vergangene Reise: nur ansehen." : " – Reise eines anderen Benutzers: nur ansehen.")
       : viewOnly ? " – Ampel Rot: nur Sicht." : ".";
     tripOwnerInfo.textContent = `Erfasst von ${loadedTrip.createdByName || "unbekannt"}${hint}`;
     tripOwnerInfo.hidden = false;
@@ -775,9 +973,10 @@ function fillForm(trip, categoryOptions){
     tripEndDateInput.value = trip.endDate || "";
     tripLongTextInput.value = trip.longText || "";
     workingCategories = (trip.categories || []).map(name => ({ key: makeId(), name }));
-    workingStations = (trip.stations || []).map(s => ({ key: s.id || makeId(), name: s.name, note: s.note || "" }));
+    workingStations = (trip.stations || []).map(s => ({ key: s.id, id: s.id, name: s.name, note: s.note || "", report: s.report || "" }));
     workingImages = (trip.images || []).map(i => ({ key: i.id, id: i.id, name: i.name, url: i.url, hasScene: !!i.hasScene,
-      hasOriginal: !!i.hasOriginal, originalName: i.originalName || null, createdAt: i.createdAt || undefined }));
+      hasOriginal: !!i.hasOriginal, originalName: i.originalName || null, createdAt: i.createdAt || undefined,
+      stationKey: i.stationId || null }));
   }else{
     detailHeading.textContent = "Neue Reise";
     document.title = "Travelfy – Neue Reise";
@@ -812,15 +1011,18 @@ tripForm.addEventListener("submit", async (e) => {
   saveTripBtn.textContent = "Speichert…";
   // Eingetippt, aber noch nicht hinzugefuegt: trotzdem mitspeichern.
   takePendingCategory();
-  takePendingStation();
+  await takePendingStation();
   await Promise.all(pendingImageReads);
   await uploadQueue;     // laufende Sofort-Speicherungen abwarten (sonst doppelt)
 
   const payload = tripPayload();
-
   const ok = await guard(async () => {
-    if(tripId) await API.put(`/trips/${enc(tripId)}`, payload);
-    else await API.post("/trips", payload);
+    if(!tripId) await createTripNow();          // neue Reise samt Stationen
+    // noch vorgemerkte Bilder (z. B. nach einem Fehler) jetzt einzeln speichern
+    workingImages.filter(i => i.isNew && !i.saving && i.dataUrl).forEach(i => storeImageNow(i, null, "Bild"));
+    await uploadQueue;
+    await API.put(`/trips/${enc(tripId)}`, tripPayload());
+    if(workingImages.some(i => i.isNew)) throw new Error("Nicht alle Bilder konnten gespeichert werden – bitte erneut versuchen.");
   });
   if(ok){
     dirty = false;
@@ -848,9 +1050,7 @@ deleteTripBtn.addEventListener("click", async () => {
    Start
    ========================================================================= */
 (async function init(){
-  const user = await requireUser();
-  if(!user) return;
-  // Nur-lesen-Benutzer koennen keine neue Reise anlegen.
+  await loadUser();     // ohne Anmeldung: "jeder"
   // Neue Reise nur mit Schreibrecht und Ampel auf Gruen.
   if(!tripId && !canWrite()){ backToOverview(); return; }
 

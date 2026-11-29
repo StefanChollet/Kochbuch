@@ -83,32 +83,76 @@ lehnt der Server beim Start ab, statt sie zu benutzen.
 
 ## Benutzer und Rechte
 
-| Rolle | Darf |
-|---|---|
-| `admin` (fest, id 0, Name `stefan`) | alles, inkl. Benutzerverwaltung |
-| `rw` – Lesen + Schreiben | eigene Reisen anlegen, bearbeiten, löschen (sieht nur die eigenen) |
-| `r` – Nur lesen | alle Reisen ansehen |
+Travelfy lässt sich **ohne Anmeldung** benutzen (Rolle „jeder“). Angemeldet wird
+nur, wer Reisen erfassen oder ändern will (Knopf *Anmelden* oben rechts; die
+Anmeldeseite hat „Ohne Anmeldung weiter“).
+
+**Zeitraum einer Reise** (heutiges Datum in `TRAVELFY_TZ`, Standard Europe/Zurich):
+*laufend* = Von ≤ heute ≤ Bis · *vergangen* = Bis (ohne Bis: Von) vor heute ·
+*zukünftig* = Von nach heute **oder ohne Datum**. Die Übersicht zeigt ihn als
+Schild „läuft“ / „vergangen“ / „geplant“.
+
+| | jeder (ohne Anmeldung) | Mutation (`rw`) | admin (stefan, id 0) |
+|---|---|---|---|
+| zukünftige, eigene | – | sehen, bearbeiten (Grün) | alles |
+| zukünftige, fremde | – | – | alles |
+| laufende, eigene | – | sehen (Rot), bearbeiten (Grün) | alles |
+| laufende, fremde | sehen | sehen (nur Rot) | alles |
+| vergangene | sehen | sehen – auch eigene nicht mehr ändern | alles |
+| Reise erfassen | – | ja (gehört ihm) | ja |
+| Benutzer verwalten | – | – | ja |
+
+- **Mutation** richtet nur der Admin ein (Benutzerverwaltung; neue Benutzer haben
+  immer diese Rolle). Eine Mutation kann eine Reise nicht so erfassen oder ändern,
+  dass sie in der Vergangenheit liegt (nur der Admin).
+- Die alte Rolle „Nur lesen“ (`r`) gibt es nicht mehr – „jeder“ ersetzt sie;
+  ein solches Konto hätte nur noch die Rechte von „jeder“.
+- **Der Server prüft alles selbst** (`db.js`, Abschnitt „Rechte“): Was jemand nicht
+  sehen darf, bekommt er auch über die Adresse nicht (404), auch keine Bilder;
+  Schreibversuche ohne Recht enden mit 403. Laufende und vergangene Reisen sind
+  damit **öffentlich im Internet** sichtbar.
 
 Benutzermenü oben rechts: *Benutzerverwaltung* (nur Admin), *Passwort ändern*,
-*Abmelden*. Passwörter als scrypt-Hash, Sitzung 30 Tage, nach 10 Fehlversuchen
-je IP 15 Minuten Sperre.
+*Abmelden* (danach weiter als „jeder“). Passwörter als scrypt-Hash, Sitzung
+30 Tage, nach 10 Fehlversuchen je IP 15 Minuten Sperre.
 
 ### Ampel „nur Sicht“
 
-Neben der Überschrift („Reisen“, auf der Detailseite neben dem Reisenamen) steht für Benutzer mit Schreibrecht (Admin, Lesen + Schreiben)
-ein Ampelknopf; wer nur lesen darf, sieht ihn nicht.
+Neben der Überschrift steht die Ampel. Für „jeder“ ist sie **fest Rot**.
 
-| Ampel | Wirkung auf Übersicht, Detailseiten und Funktionen |
+| Ampel | Wirkung |
 |---|---|
-| **Rot = nur Sicht** | Alles nur zum Ansehen: kein *Reise erfassen*, kein Bearbeiten oder Löschen, Detailseiten gesperrt, keine Benutzerverwaltung. *Passwort ändern* und *Abmelden* bleiben. |
-| **Grün = Rechte der Rolle** | Es gelten die Rechte des Benutzers: Admin alles inkl. Benutzerverwaltung, Lesen + Schreiben die eigenen Reisen. |
+| **Rot = nur Sicht** | Alles nur zum Ansehen: kein *Reise erfassen*, kein Bearbeiten oder Löschen, keine Benutzerverwaltung. |
+| **Grün = Bearbeiten** | Admin: alles. Mutation: eigene laufende und zukünftige Reisen (der Server gibt je Reise `canEdit` an); alle anderen Reisen bleiben auch bei Grün nur zum Ansehen – die Detailseite sagt warum. |
 
 - Nach jeder Anmeldung und in jedem neuen Tab steht die Ampel auf **Rot**.
 - Grün gilt auf allen Seiten bis zum Abmelden; Neuladen behält Grün (sessionStorage).
 - Wechsel auf Rot mit ungespeicherten Änderungen auf der Detailseite: Rückfrage,
-  danach wird der gespeicherte Stand neu geladen. Eine neue, noch nicht
-  gespeicherte Reise führt bei Rot zurück zur Übersicht.
-- Reine Anzeige-Sperre – die Rechte prüft der Server unabhängig davon.
+  danach wird der gespeicherte Stand neu geladen.
+
+## Stationen
+
+Jede Station ist ein eigener Block auf der Detailseite: Ort, Datum/Notiz,
+**eigener Reisebericht / Notizen**, **eigene Bilder** (📷 Bilder hochladen,
+🎨 Zeichnen, ✎ Bearbeiten, ↺ Original, Menü, Ziehen) und **▶ Dia-Show** (Titelfolie
+mit Nummer, Ort und Datum, dann die Bilder der Station). Am Ende des Blocks:
+**▶ Dia-Show aller Stationen** – Station für Station, jede mit ihrer Titelfolie.
+
+- **Anlegen** (*Hinzufügen*) und **Entfernen** (✕, mit Rückfrage) gelten sofort;
+  die Bilder einer entfernten Station werden zu allgemeinen Bildern (nichts geht
+  verloren). Ort, Notiz und Bericht werden mit *Speichern* gesichert.
+- Bei einer neuen, noch nicht gespeicherten Reise legt das erste Bild die Reise
+  samt Stationen an (sofern sie einen Namen hat).
+- **Allgemeine Bilder** (ohne Station) stehen im eigenen Block. Zuordnen über das
+  Menü ⋯ („→ Station …“ / „→ Allgemeine Bilder“) oder per **Ziehen** von einer
+  Liste in die andere – beides sofort gespeichert.
+- Sortieren und Anordnen gelten innerhalb der jeweiligen Liste.
+- Die Dia-Show unten links (*Dia-Show erstellen*) zeigt alle Bilder: erst die
+  allgemeinen, dann Station für Station.
+- Datenbank (Schema 5): `stations.report`, `images.station_id` (NULL = allgemein);
+  Stationen behalten beim Speichern ihre Kennung.
+  API: `POST /api/trips/:id/stations`, `DELETE /api/stations/:id`,
+  `PUT /api/images/:id/station` (`{ stationId }`).
 
 ## Bilder sofort speichern
 

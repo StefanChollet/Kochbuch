@@ -19,7 +19,7 @@
 <section class="auth-screen">
   <form id="authForm" class="panel auth-panel">
     <h2>Anmelden</h2>
-    <p class="panel-sub">Bitte Benutzer wählen und Passwort eingeben.</p>
+    <p class="panel-sub">Zum Erfassen und Bearbeiten von Reisen anmelden. Ansehen geht auch ohne Anmeldung.</p>
     <label class="field">
       <span>Benutzer</span>
       <select id="authUsername" autocomplete="username" required>
@@ -32,6 +32,7 @@
     </label>
     <p id="authError" class="form-error" hidden></p>
     <button type="submit" id="authSubmitBtn" class="btn btn-primary">Anmelden</button>
+    <a href="./" class="auth-guest-link">Ohne Anmeldung weiter (nur ansehen)</a>
   </form>
 </section>
 

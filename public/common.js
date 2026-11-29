@@ -181,6 +181,11 @@ const CHROME_HTML = `
       <span class="traffic-light-dot" aria-hidden="true"></span>
       <span class="traffic-light-label">Nur Sicht</span>
     </button>
+    <!-- Ohne Anmeldung: Rolle "jeder" und Knopf zum Anmelden -->
+    <div id="guestBar" class="user-bar" hidden>
+      <span class="role-badge role-jeder" title="Ohne Anmeldung: laufende und vergangene Reisen ansehen">jeder</span>
+      <a id="loginLink" class="btn btn-secondary btn-small" href="login.html">Anmelden</a>
+    </div>
     <div id="userBar" class="user-bar" hidden>
       <button id="userMenuBtn" class="user-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="userMenu" title="Benutzermenü">
         <span class="user-name" id="currentUserName"></span>
@@ -222,10 +227,8 @@ const CHROME_HTML = `
         <div class="new-user-row">
           <input type="text" id="newUserName" placeholder="Benutzername" required maxlength="40" autocomplete="off">
           <input type="password" id="newUserPassword" placeholder="Passwort (mind. 8 Zeichen)" required maxlength="200" autocomplete="new-password">
-          <select id="newUserRole" aria-label="Rechte">
-            <option value="r">Nur lesen</option>
-            <option value="rw">Lesen + Schreiben</option>
-          </select>
+          <input type="hidden" id="newUserRole" value="rw">
+          <span class="role-badge role-rw" title="Neue Benutzer haben die Rolle Mutation">Mutation</span>
           <button type="submit" class="btn btn-primary btn-small">Anlegen</button>
         </div>
       </fieldset>
@@ -367,12 +370,14 @@ document.getElementById("themeToggle").addEventListener("click", () => {
 
 /* =========================================================================
    Benutzer und Rechte
-   - admin (id 0): fest, einmalig; als einziger in der Benutzerverwaltung
-   - rw: lesen und schreiben (sieht nur die eigenen Reisen)
-   - r:  nur lesen (sieht alle Reisen)
+   - jeder (ohne Anmeldung): laufende und vergangene Reisen ansehen, immer Rot
+   - Mutation ("rw", vom Admin eingerichtet): eigene laufende/zukuenftige
+     Reisen erfassen und aendern (Gruen); alles andere nur ansehen
+   - admin (stefan, id 0): alles
    Der Server prueft jedes Recht selbst; hier geht es nur um die Anzeige.
+   Ob eine bestimmte Reise bearbeitet werden darf, sagt der Server je Reise (canEdit).
    ========================================================================= */
-const ROLE_LABELS = { admin: "Admin", rw: "Lesen + Schreiben", r: "Nur lesen" };
+const ROLE_LABELS = { admin: "Admin", rw: "Mutation", r: "jeder", jeder: "jeder" };
 let currentUser = null;
 
 /* ---- Ampel: rot = nur Sicht, gruen = die Rechte des Benutzers ----
@@ -408,12 +413,18 @@ if(ampelPlatz) ampelPlatz.replaceWith(modeBtn);
 /** Ampel, Benutzerverwaltung und alle Bearbeiten-Elemente an den Modus anpassen. */
 function applyViewMode(){
   const mayWrite = !!currentUser && currentUser.canWrite;
-  modeBtn.hidden = !mayWrite;
+  // Ohne Schreibrecht (jeder): Ampel fest auf Rot, nicht umschaltbar
+  if(!mayWrite) viewOnly = true;
+  modeBtn.hidden = false;
+  modeBtn.disabled = !mayWrite;
+  modeBtn.classList.toggle("is-locked", !mayWrite);
   modeBtn.setAttribute("aria-pressed", String(viewOnly));
-  modeBtn.querySelector(".traffic-light-label").textContent = viewOnly ? "Nur Sicht" : "Lesen + Schreiben";
-  modeBtn.title = viewOnly
-    ? "Rot: nur Sicht – nichts kann geändert werden. Klick: Rechte freigeben (Grün)"
-    : "Grün: Rechte freigegeben. Klick: zurück auf nur Sicht (Rot)";
+  modeBtn.querySelector(".traffic-light-label").textContent = viewOnly ? "Nur Sicht" : "Bearbeiten";
+  modeBtn.title = !mayWrite
+    ? "Rot: nur Sicht – zum Bearbeiten anmelden"
+    : viewOnly
+      ? "Rot: nur Sicht – nichts kann geändert werden. Klick: Bearbeiten freigeben (Grün)"
+      : "Grün: Bearbeiten freigegeben (eigene laufende und zukünftige Reisen). Klick: zurück auf nur Sicht (Rot)";
   document.getElementById("usersBtn").hidden = !currentUser || currentUser.role !== "admin" || viewOnly;
   if(viewOnly && document.getElementById("usersDialog").open) document.getElementById("usersDialog").close();
   document.body.classList.toggle("is-readonly", !canWrite());
@@ -457,33 +468,41 @@ document.addEventListener("keydown", (e) => {
   if(e.key === "Escape" && !userMenu.hidden){ setUserMenuOpen(false); userMenuBtn.focus(); }
 });
 
+/** Ohne Anmeldung: Rolle "jeder" - nur ansehen. */
+function setGuest(){
+  currentUser = null;
+  userBar.hidden = true;
+  document.getElementById("guestBar").hidden = false;
+  document.getElementById("loginLink").href = `login.html?next=${encodeURIComponent(currentAppPage())}`;
+  applyViewMode();
+}
+
 function setCurrentUser(user){
   currentUser = user;
+  document.getElementById("guestBar").hidden = true;
   document.getElementById("currentUserName").textContent = user.username;
   const role = document.getElementById("currentUserRole");
   role.textContent = ROLE_LABELS[user.role] || user.role;
   role.className = `role-badge role-${user.role}`;
-  role.title = user.canWrite ? "Darf lesen und schreiben" : "Darf nur lesen";
+  role.title = user.role === "admin" ? "Darf alles" : user.canWrite ? "Darf eigene laufende und zukünftige Reisen erfassen und ändern" : "Darf nur ansehen";
   userBar.hidden = false;
   applyViewMode();
 }
 
 /**
- * Jede geschuetzte Seite startet hiermit: ohne Anmeldung geht es zur
- * Anmeldeseite (mit Ruecksprung auf genau diese Travelfy-Seite).
+ * Jede Seite startet hiermit. Ohne Anmeldung ist man "jeder" (nur ansehen) -
+ * Travelfy laesst sich ohne Anmeldung benutzen. Liefert den Benutzer oder null.
  */
-async function requireUser(){
+async function loadUser(){
   let status;
   try{
     status = await API.get("/auth/status");
   }catch(err){
     showStatus(err.message, "error");
+    setGuest();
     return null;
   }
-  if(!status.user){
-    goToLogin();
-    return null;
-  }
+  if(!status.user){ setGuest(); return null; }
   setCurrentUser(status.user);
   return status.user;
 }
@@ -493,7 +512,7 @@ document.getElementById("logoutBtn").addEventListener("click", async () => {
   currentUser = null;
   resetViewMode();
   try{ ["travelfy_query", "travelfy_flash"].forEach(k => window.sessionStorage.removeItem(k)); }catch{ /* egal */ }
-  window.location.replace("login.html");
+  window.location.replace("./");     // weiter als "jeder"
 });
 
 /* ---- Benutzerverwaltung (nur Admin) ---- */
@@ -521,16 +540,11 @@ function renderUsers(){
           <td><span class="fixed-note">fest – nicht änderbar</span></td>
         </tr>`;
     }
-    const opt = (v) => `<option value="${v}"${u.role === v ? " selected" : ""}>${ROLE_LABELS[v]}</option>`;
     return `
       <tr data-id="${u.id}">
         <td>${u.id}</td>
         <td>${escapeHtml(u.username)}</td>
-        <td>
-          <select data-action="role" aria-label="Rechte von ${escapeHtml(u.username)}">
-            ${opt("rw")}${opt("r")}
-          </select>
-        </td>
+        <td><span class="role-badge role-${u.role}">${ROLE_LABELS[u.role] || u.role}</span></td>
         <td>${u.tripCount}</td>
         <td class="menu-cell">
           <button type="button" class="btn btn-icon" data-action="delete-user" title="Löschen" aria-label="Löschen">🗑️</button>

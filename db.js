@@ -23,7 +23,8 @@ const path = require("node:path");
 // 2: Zeichenblaetter bleiben bearbeitbar (images.scene) und behalten ihre Erstellzeit (images.created_at)
 // 3: Bilddaten als Dateien im Bilder-Ordner, in der Tabelle nur noch Metadaten (images.file, images.scene_file)
 // 4: bearbeitete Fotos behalten ihr Original (images.original_file/_mime/_name) - wiederherstellbar
-const SCHEMA_VERSION = 4;
+// 5: Stationen mit eigenem Bericht (stations.report), Bilder gehoeren optional zu einer Station (images.station_id)
+const SCHEMA_VERSION = 5;
 // Hoechstgroesse des gespeicherten Zeichenblatt-Inhalts (Objekte samt eingesetzter Fotos)
 const MAX_SCENE_CHARS = 20 * 1024 * 1024;
 // Kennung dieser Anwendung in der Datenbank: eine fremde Datenbankdatei
@@ -105,6 +106,7 @@ CREATE TABLE IF NOT EXISTS stations (
   trip_id  TEXT NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
   name     TEXT NOT NULL,
   note     TEXT NOT NULL DEFAULT '',
+  report   TEXT NOT NULL DEFAULT '',   -- Reisebericht / Notizen der Station
   position INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_stations_trip ON stations(trip_id, position);
@@ -121,7 +123,8 @@ CREATE TABLE IF NOT EXISTS images (
   created_at TEXT,          -- Erstellzeit; bleibt beim Bearbeiten eines Zeichenblatts erhalten
   original_file TEXT,       -- bearbeitetes Foto: Datei des Originalfotos (NULL = keins)
   original_mime TEXT,
-  original_name TEXT
+  original_name TEXT,
+  station_id TEXT           -- Station der Reise (NULL = allgemeines Bild ohne Station)
 );
 CREATE INDEX IF NOT EXISTS idx_images_trip ON images(trip_id, position);
 `;
@@ -160,9 +163,12 @@ function open(file, options = {}) {
   if (imageColumns.includes("data")) migrateImagesToFiles(imageColumns);
   // Schema 4: Spalten fuer das Original bearbeiteter Fotos
   const cols4 = db.prepare("PRAGMA table_info(images)").all().map((c) => c.name);
-  for (const col of ["original_file", "original_mime", "original_name"]) {
+  for (const col of ["original_file", "original_mime", "original_name", "station_id"]) {
     if (!cols4.includes(col)) db.exec(`ALTER TABLE images ADD COLUMN ${col} TEXT`);
   }
+  // Schema 5: Bericht je Station
+  const stationCols = db.prepare("PRAGMA table_info(stations)").all().map((c) => c.name);
+  if (!stationCols.includes("report")) db.exec("ALTER TABLE stations ADD COLUMN report TEXT NOT NULL DEFAULT ''");
 
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
   if (!row) {
@@ -387,9 +393,11 @@ function escapeLike(term) {
  * WHERE der Uebersicht. Die Suche prueft Name, Kurzbeschreibung, Reiseziel,
  * Stationen, Reiseart und Benutzername. Tabellenalias im Aufrufer: t.
  */
-function buildSearchWhere(term, ownerId = null, filters = {}) {
+function buildSearchWhere(term, viewer = null, filters = {}) {
   const conditions = [];
   const params = [];
+  const vis = visibilitySql(viewer);
+  if (vis) { conditions.push(vis.sql); params.push(...vis.params); }
   if (term) {
     const like = `%${escapeLike(term)}%`;
     conditions.push(`(t.name LIKE ? ESCAPE '\\'
@@ -419,10 +427,6 @@ function buildSearchWhere(term, ownerId = null, filters = {}) {
     conditions.push("t.start_date >= ?");
     params.push(fromDate);
   }
-  if (ownerId !== null) {
-    conditions.push("t.created_by = ?");
-    params.push(ownerId);
-  }
   return { where: conditions.length ? `WHERE ${conditions.join(" AND ")}` : "", params };
 }
 
@@ -434,7 +438,7 @@ function listTripsPage(options = {}) {
   const page = Math.max(1, Math.trunc(Number(options.page)) || 1);
   const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, Math.trunc(Number(options.pageSize)) || DEFAULT_PAGE_SIZE));
 
-  const { where, params } = buildSearchWhere(term, options.ownerId ?? null, {
+  const { where, params } = buildSearchWhere(term, options.viewer || null, {
     category: options.category,
     createdBy: options.createdBy,
     fromDate: options.fromDate,
@@ -448,7 +452,7 @@ function listTripsPage(options = {}) {
   const items = db.prepare(`
     SELECT t.id, t.name, t.short_desc AS shortDesc, t.destination,
            t.start_date AS startDate, t.end_date AS endDate, t.updated_at AS updatedAt,
-           a.username AS createdByName,
+           t.created_by AS createdBy, a.username AS createdByName,
            (SELECT name FROM trip_categories c WHERE c.trip_id = t.id ORDER BY position LIMIT 1) AS category,
            (SELECT COUNT(*) FROM stations s WHERE s.trip_id = t.id) AS stationCount,
            (SELECT COUNT(*) FROM images g   WHERE g.trip_id = t.id) AS imageCount
@@ -457,15 +461,19 @@ function listTripsPage(options = {}) {
     ${where}
     ORDER BY ${TRIP_SORT_COLUMNS[sortBy]} ${sortDir}, t.id ${sortDir}
     LIMIT ? OFFSET ?
-  `).all(...params, pageSize, offset);
+  `).all(...params, pageSize, offset).map((t) => {
+    const phase = tripPhase(t.startDate, t.endDate);
+    return { ...t, phase, canEdit: mayEdit(options.viewer || null, t.createdBy, phase) };
+  });
 
   return { items, total, page: safePage, pageSize, totalPages };
 }
 
 /** Auswahl fuer die Filter der Uebersicht - nur was im sichtbaren Bestand vorkommt. */
-function listTripFilters(ownerId = null) {
-  const scope = ownerId === null ? "" : "WHERE t.created_by = ?";
-  const params = ownerId === null ? [] : [ownerId];
+function listTripFilters(viewer = null) {
+  const vis = visibilitySql(viewer);
+  const scope = vis ? `WHERE ${vis.sql}` : "";
+  const params = vis ? vis.params : [];
   const categories = db.prepare(`
     SELECT DISTINCT c.name FROM trip_categories c JOIN trips t ON t.id = c.trip_id
     ${scope} ORDER BY c.name COLLATE NOCASE
@@ -476,7 +484,7 @@ function listTripFilters(ownerId = null) {
   `).all(...params).map((row) => ({ id: row.id, username: row.username }));
   const withoutCategory = db.prepare(`
     SELECT COUNT(*) AS n FROM trips t
-    WHERE ${ownerId === null ? "" : "t.created_by = ? AND "}NOT EXISTS (SELECT 1 FROM trip_categories c WHERE c.trip_id = t.id)
+    WHERE ${vis ? `${vis.sql} AND ` : ""}NOT EXISTS (SELECT 1 FROM trip_categories c WHERE c.trip_id = t.id)
   `).get(...params).n > 0;
   return { categories, owners, withoutCategory };
 }
@@ -493,32 +501,104 @@ function getTrip(id) {
   if (!trip) return null;
 
   trip.stations = db.prepare(`
-    SELECT id, name, note FROM stations WHERE trip_id = ? ORDER BY position
+    SELECT id, name, note, report FROM stations WHERE trip_id = ? ORDER BY position
   `).all(id);
 
   trip.categories = db.prepare(`
     SELECT name FROM trip_categories WHERE trip_id = ? ORDER BY position
   `).all(id).map((c) => c.name);
 
+  trip.phase = tripPhase(trip.startDate, trip.endDate);
   // Nur Metadaten - die Bilddatei kommt ueber GET /api/images/:id.
   trip.images = db.prepare(`
     SELECT id, name, mime, bytes, created_at AS createdAt, (scene_file IS NOT NULL) AS hasScene,
-           (original_file IS NOT NULL) AS hasOriginal, original_name AS originalName
+           (original_file IS NOT NULL) AS hasOriginal, original_name AS originalName, station_id AS stationId
     FROM images WHERE trip_id = ? ORDER BY position
   `).all(id).map((img) => ({ ...img, hasScene: !!img.hasScene, hasOriginal: !!img.hasOriginal, url: `api/images/${img.id}` }));
 
   return trip;
 }
 
+/**
+ * Stationen speichern. Stationen behalten ihre Kennung (Bilder haengen daran):
+ * mit id = aendern (Name, Notiz, Bericht, Reihenfolge), ohne id = neu.
+ * Nicht genannte Stationen bleiben bestehen - entfernt wird eine Station
+ * sofort und einzeln (deleteStation). Nur eine alte Seite, die Stationen
+ * ganz ohne Kennungen schickt, ersetzt die Liste noch wie frueher.
+ */
 function writeStations(tripId, stations) {
-  db.prepare("DELETE FROM stations WHERE trip_id = ?").run(tripId);
-  const insert = db.prepare(
-    "INSERT INTO stations (id, trip_id, name, note, position) VALUES (?, ?, ?, ?, ?)"
-  );
+  const existing = new Set(db.prepare("SELECT id FROM stations WHERE trip_id = ?").all(tripId).map((r) => r.id));
+  const legacy = existing.size > 0 && stations.length > 0 && stations.every((st) => !st || !st.id);
+  if (legacy) {
+    db.prepare("UPDATE images SET station_id = NULL WHERE trip_id = ?").run(tripId);
+    db.prepare("DELETE FROM stations WHERE trip_id = ?").run(tripId);
+    existing.clear();
+  }
+  const update = db.prepare("UPDATE stations SET name = ?, note = ?, report = ?, position = ? WHERE id = ? AND trip_id = ?");
+  const insert = db.prepare("INSERT INTO stations (id, trip_id, name, note, report, position) VALUES (?, ?, ?, ?, ?, ?)");
   stations.forEach((st, index) => {
-    const name = text(st && st.name, "stations[].name", { max: 80 });
-    if (!name.trim()) return; // leere Zeilen still verwerfen
-    insert.run(makeId(), tripId, name.trim(), text(st.note, "stations[].note", { max: 60 }).trim(), index);
+    const name = text(st && st.name, "stations[].name", { max: 80 }).trim();
+    const note = text(st && st.note, "stations[].note", { max: 60 }).trim();
+    const report = text(st && st.report, "stations[].report", { max: 20000 });
+    const id = st && st.id ? String(st.id) : null;
+    if (id && existing.has(id)) {
+      update.run(name || "(ohne Namen)", note, report, index, id, tripId);
+    } else if (name) {
+      insert.run(makeId(), tripId, name, note, report, index);   // leere neue Zeilen still verwerfen
+    }
+  });
+}
+
+/** Eine Station sofort anlegen (hinten angehaengt). */
+function addStation(tripId, input) {
+  const name = text(input && input.name, "name", { max: 80, required: true }).trim();
+  if (!name) throw new HttpError(400, "Die Station braucht einen Ort.");
+  const note = text(input && input.note, "note", { max: 60 }).trim();
+  return transaction(() => {
+    if (!db.prepare("SELECT 1 FROM trips WHERE id = ?").get(tripId)) throw new HttpError(404, `Reise "${tripId}" nicht gefunden.`);
+    const position = db.prepare("SELECT COALESCE(MAX(position) + 1, 0) AS p FROM stations WHERE trip_id = ?").get(tripId).p;
+    const id = makeId();
+    db.prepare("INSERT INTO stations (id, trip_id, name, note, report, position) VALUES (?, ?, ?, ?, '', ?)").run(id, tripId, name, note, position);
+    db.prepare("UPDATE trips SET updated_at = ? WHERE id = ?").run(nowIso(), tripId);
+    return { id, name, note, report: "" };
+  });
+}
+
+/** Reise einer Station (oder null). */
+function stationTripId(stationId) {
+  const row = db.prepare("SELECT trip_id AS tripId FROM stations WHERE id = ?").get(String(stationId));
+  return row ? row.tripId : null;
+}
+
+/** Station sofort entfernen; ihre Bilder werden zu allgemeinen Bildern der Reise. */
+function deleteStation(stationId) {
+  return transaction(() => {
+    const tripId = stationTripId(stationId);
+    if (!tripId) return { movedImages: 0 };
+    const moved = db.prepare("UPDATE images SET station_id = NULL WHERE station_id = ?").run(String(stationId)).changes;
+    db.prepare("DELETE FROM stations WHERE id = ?").run(String(stationId));
+    db.prepare("UPDATE trips SET updated_at = ? WHERE id = ?").run(nowIso(), tripId);
+    return { movedImages: moved };
+  });
+}
+
+/** Station eines Bildes pruefen: muss zur selben Reise gehoeren (null = ohne Station). */
+function validStationId(tripId, stationId) {
+  if (stationId == null || stationId === "") return null;
+  if (stationTripId(stationId) !== tripId) throw new HttpError(400, "Diese Station gehört nicht zur Reise.");
+  return String(stationId);
+}
+
+/** Bild sofort einer anderen Station (oder keiner) zuordnen - hinten angehaengt. */
+function setImageStation(imageId, stationId) {
+  return transaction(() => {
+    const row = db.prepare("SELECT trip_id AS tripId FROM images WHERE id = ?").get(String(imageId));
+    if (!row) throw new HttpError(404, `Bild "${imageId}" nicht gefunden.`);
+    const sid = validStationId(row.tripId, stationId);
+    const position = db.prepare("SELECT COALESCE(MAX(position) + 1, 0) AS p FROM images WHERE trip_id = ?").get(row.tripId).p;
+    db.prepare("UPDATE images SET station_id = ?, position = ? WHERE id = ?").run(sid, position, String(imageId));
+    db.prepare("UPDATE trips SET updated_at = ? WHERE id = ?").run(nowIso(), row.tripId);
+    return { id: String(imageId), stationId: sid };
   });
 }
 
@@ -715,9 +795,12 @@ function insertImage(tripId, input) {
   const scene = normalizeScene(input.scene);
   const old = input.replaces
     ? db.prepare(`SELECT id, name, mime, file, scene_file AS sceneFile, position, created_at AS createdAt,
-                         original_file AS originalFile, original_mime AS originalMime, original_name AS originalName
+                         original_file AS originalFile, original_mime AS originalMime, original_name AS originalName,
+                         station_id AS stationId
                   FROM images WHERE id = ? AND trip_id = ?`).get(String(input.replaces), tripId)
     : null;
+  // Station: mitgeschickt, sonst die des ersetzten Bildes
+  const stationId = input.stationId !== undefined ? validStationId(tripId, input.stationId) : (old ? old.stationId : null);
   // Original behalten: wird ein (noch unbearbeitetes) Foto ersetzt, ist seine Datei das
   // Original; ein schon bearbeitetes Foto reicht sein Original weiter. Zeichenblaetter haben keins.
   const original = !old ? null
@@ -736,11 +819,11 @@ function insertImage(tripId, input) {
   // Erst die Dateien, dann der Datensatz - geht etwas schief, raeumt withSweep sie weg
   const { file, sceneFile } = storeImageFiles(id, mime, buf, scene);
   db.prepare(
-    `INSERT INTO images (id, trip_id, name, mime, bytes, file, scene_file, position, created_at, original_file, original_mime, original_name)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO images (id, trip_id, name, mime, bytes, file, scene_file, position, created_at, original_file, original_mime, original_name, station_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(id, tripId, name, mime, buf.length, file, sceneFile, position, createdAt,
-    original ? original.file : null, original ? original.mime : null, original ? original.name : null);
-  return { id, name, mime, bytes: buf.length, createdAt, hasScene: !!scene, hasOriginal: !!original,
+    original ? original.file : null, original ? original.mime : null, original ? original.name : null, stationId);
+  return { id, name, mime, bytes: buf.length, createdAt, hasScene: !!scene, hasOriginal: !!original, stationId,
     originalName: original ? original.name : null, url: `api/images/${id}`, replaced: old ? old.id : null };
 }
 
@@ -763,7 +846,8 @@ function deleteImage(id) {
 function restoreOriginal(id) {
   return withSweep(() => transaction(() => {
     const row = db.prepare(`SELECT id, trip_id AS tripId, position, created_at AS createdAt,
-                                   original_file AS file, original_mime AS mime, original_name AS name
+                                   original_file AS file, original_mime AS mime, original_name AS name,
+                                   station_id AS stationId
                             FROM images WHERE id = ?`).get(id);
     if (!row) throw new HttpError(404, `Bild "${id}" nicht gefunden.`);
     if (!row.file) throw new HttpError(400, "Dieses Bild hat kein gespeichertes Original.");
@@ -773,11 +857,11 @@ function restoreOriginal(id) {
     db.prepare("DELETE FROM images WHERE id = ?").run(row.id);
     const newId = makeId();
     db.prepare(
-      "INSERT INTO images (id, trip_id, name, mime, bytes, file, scene_file, position, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)"
-    ).run(newId, row.tripId, row.name || "", row.mime, bytes, row.file, row.position, row.createdAt);
+      "INSERT INTO images (id, trip_id, name, mime, bytes, file, scene_file, position, created_at, station_id) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)"
+    ).run(newId, row.tripId, row.name || "", row.mime, bytes, row.file, row.position, row.createdAt, row.stationId);
     db.prepare("UPDATE trips SET updated_at = ? WHERE id = ?").run(nowIso(), row.tripId);
     return { id: newId, name: row.name || "", mime: row.mime, bytes, createdAt: row.createdAt,
-      hasScene: false, hasOriginal: false, url: `api/images/${newId}`, replaced: row.id };
+      hasScene: false, hasOriginal: false, stationId: row.stationId, url: `api/images/${newId}`, replaced: row.id };
   }));
 }
 
@@ -886,31 +970,80 @@ function validatePassword(value) {
 }
 
 /** Rollen, die die Benutzerverwaltung vergeben darf - "admin" gibt es nur einmal, fest. */
+/** Vom Admin eingerichtete Benutzer haben immer die Rolle Mutation ("rw"). */
 function normalizeRole(value) {
-  if (value !== "rw" && value !== "r") {
-    throw new HttpError(400, 'Rolle muss "rw" (lesen und schreiben) oder "r" (nur lesen) sein.');
-  }
-  return value;
+  if (value == null || value === "" || value === "rw") return "rw";
+  throw new HttpError(400, 'Benutzer haben die Rolle "Mutation" ("rw") - andere Rollen gibt es nicht mehr.');
 }
 
 function publicAccount(row) {
   return row ? { id: row.id, username: row.username, role: row.role } : null;
 }
 
-function canWrite(account) {
-  return !!account && (account.role === "admin" || account.role === "rw");
+/* --------------------------------------------------------------- Rechte
+   Rollen:
+   - jeder (ohne Anmeldung, auch Konten mit der alten Rolle "r"): sieht
+     laufende und vergangene Reisen, nur ansehen
+   - Mutation (Rolle "rw", vom Admin eingerichtet): sieht laufende und
+     vergangene Reisen aller, zukuenftige nur die eigenen; erfasst und
+     aendert nur eigene Reisen - vergangene nicht mehr
+   - admin (stefan, id 0): darf alles
+   Zeitraum einer Reise (heute in TRAVELFY_TZ, Standard Europe/Zurich):
+     zukuenftig = ohne Startdatum oder Start nach heute
+     vergangen  = Ende (ohne Ende: Start) vor heute
+     laufend    = dazwischen
+   Die Ampel (rot/gruen) ist nur Anzeige - geprueft wird hier. */
+
+const TIME_ZONE = process.env.TRAVELFY_TZ || "Europe/Zurich";
+
+/** Heutiges Datum als JJJJ-MM-TT in der Zeitzone der Reisen. */
+function today() {
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 }
 
-/** Admin und "r" sehen alle Reisen, "rw" nur die selbst angelegten (Besitzer-id oder null = alle). */
-function tripOwnerFilter(account) {
-  return account && account.role === "rw" ? account.id : null;
+/** "future" | "running" | "past" */
+function tripPhase(startDate, endDate, day = today()) {
+  if (!startDate || startDate > day) return "future";
+  if ((endDate || startDate) < day) return "past";
+  return "running";
+}
+
+const isAdmin = (account) => !!account && account.role === "admin";
+const isMutation = (account) => !!account && account.role === "rw";
+
+/** Darf Reisen erfassen (Admin, Mutation). */
+function canWrite(account) {
+  return isAdmin(account) || isMutation(account);
+}
+
+/** SQL-Bedingung fuer die sichtbaren Reisen dieses Betrachters (null = alle). */
+function visibilitySql(account) {
+  if (isAdmin(account)) return null;
+  const notFuture = "(COALESCE(t.start_date, '') <> '' AND t.start_date <= ?)";
+  if (isMutation(account)) return { sql: `(${notFuture} OR t.created_by = ?)`, params: [today(), account.id] };
+  return { sql: notFuture, params: [today()] };
+}
+
+function mayView(account, createdBy, phase) {
+  return isAdmin(account) || phase !== "future" || (isMutation(account) && createdBy === account.id);
+}
+
+function mayEdit(account, createdBy, phase) {
+  return isAdmin(account) || (isMutation(account) && createdBy === account.id && phase !== "past");
+}
+
+function tripRow(tripId) {
+  return db.prepare("SELECT created_by AS createdBy, start_date AS startDate, end_date AS endDate FROM trips WHERE id = ?").get(tripId);
 }
 
 function canAccessTrip(account, tripId) {
-  const row = db.prepare("SELECT created_by AS createdBy FROM trips WHERE id = ?").get(tripId);
-  if (!row) return false;
-  const ownerId = tripOwnerFilter(account);
-  return ownerId === null || row.createdBy === ownerId;
+  const row = tripRow(tripId);
+  return !!row && mayView(account, row.createdBy, tripPhase(row.startDate, row.endDate));
+}
+
+function canEditTrip(account, tripId) {
+  const row = tripRow(tripId);
+  return !!row && mayEdit(account, row.createdBy, tripPhase(row.startDate, row.endDate));
 }
 
 function getAccount(id) {
@@ -1079,6 +1212,10 @@ module.exports = {
   deleteTrip,
   addImage,
   deleteImage,
+  addStation,
+  deleteStation,
+  stationTripId,
+  setImageStation,
   restoreOriginal,
   setImageOrder,
   getImage,
@@ -1091,8 +1228,11 @@ module.exports = {
   ADMIN_USERNAME,
   SESSION_DAYS,
   canWrite,
-  tripOwnerFilter,
   canAccessTrip,
+  canEditTrip,
+  mayEdit,
+  tripPhase,
+  today,
   getAccount,
   listAccounts,
   listUsernames,

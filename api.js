@@ -8,9 +8,10 @@
    Fehler kommen einheitlich als { "error": "..." } mit passendem Status.
 
    Anmeldung: eigenes Sitzungs-Cookie "travelfy_session" (HttpOnly,
-   SameSite=Strict). Ohne gueltige Sitzung sind nur /api/health und
-   /api/auth/* erreichbar, alles andere antwortet mit 401. Lesen duerfen
-   alle Angemeldeten; Schreiben nur Admin und Rolle "rw".
+   SameSite=Strict). Ohne Anmeldung ("jeder") sind Reisen lesbar, aber nur
+   laufende und vergangene; zukuenftige sieht nur ihr Ersteller (Mutation)
+   und der Admin. Schreiben: Admin alles, Mutation nur eigene, nicht
+   vergangene Reisen (Regeln in db.js, Abschnitt "Rechte").
    ========================================================================= */
 
 const db = require("./db");
@@ -150,6 +151,29 @@ function requireTripAccess(ctx, id) {
   if (!db.canAccessTrip(ctx.account, id)) throw new HttpError(404, `Reise "${id}" nicht gefunden.`);
 }
 
+/** Reise sehen UND bearbeiten duerfen (sonst 404 bzw. 403). */
+function requireTripEdit(ctx, id) {
+  requireTripAccess(ctx, id);
+  if (!db.canEditTrip(ctx.account, id)) {
+    throw new HttpError(403, "Diese Reise darfst du nicht bearbeiten (nur eigene, nicht vergangene Reisen).");
+  }
+}
+
+/** Mutation darf keine Reise so erfassen/aendern, dass sie in der Vergangenheit liegt. */
+function rejectPastForMutation(ctx, body) {
+  if (!ctx.account || ctx.account.role === "admin" || !body) return;
+  const start = String(body.startDate || "").trim();
+  const end = String(body.endDate || "").trim();
+  if (db.tripPhase(start, end) === "past") {
+    throw new HttpError(403, "Eine Reise in der Vergangenheit kann nur der Admin erfassen oder ändern.");
+  }
+}
+
+function imageTripId(id) {
+  const image = db.getImage(id);
+  return image ? image.tripId : null;
+}
+
 function describeAccount(account) {
   return { id: account.id, username: account.username, role: account.role, canWrite: db.canWrite(account) };
 }
@@ -158,8 +182,9 @@ function describeAccount(account) {
 
 /**
  * Jede Route: [Methode, Pfad-Regex, Handler, Zugriff].
- * Zugriff: "public" (ohne Anmeldung), "read" (jeder Angemeldete, Standard),
- * "write" (Admin und Rolle "rw") oder "admin" (nur der Admin).
+ * Zugriff: "public" (auch ohne Anmeldung - Reisen dann nach Rechten gefiltert),
+ * "read" (angemeldet, Standard), "write" (Admin und Mutation; welche Reise,
+ * prueft die Route selbst) oder "admin" (nur der Admin).
  */
 const routes = [
   ["GET", /^\/api\/health$/, async (req, res) => {
@@ -230,15 +255,15 @@ const routes = [
 
   /* ---- Reisen ---- */
   ["GET", /^\/api\/state$/, async (req, res) => {
-    sendJson(res, 200, { categoryOptions: db.listCategoryOptions() });
-  }],
+    sendJson(res, 200, { categoryOptions: db.listCategoryOptions(), today: db.today() });
+  }, "public"],
 
   // ?search=&category=&createdBy=&sortBy=name|destination|startDate|updatedAt|createdBy
   // &fromDate=JJJJ-MM-TT&sortDir=asc|desc&page=&pageSize=   (category "-" = ohne Reiseart)
   ["GET", /^\/api\/trips$/, async (req, res, ctx) => {
     const q = getQuery(req);
     sendJson(res, 200, db.listTripsPage({
-      ownerId: db.tripOwnerFilter(ctx.account),
+      viewer: ctx.account,
       search: q.get("search") || "",
       category: q.get("category") || "",
       createdBy: q.get("createdBy") || "",
@@ -248,30 +273,35 @@ const routes = [
       page: q.get("page") || 1,
       pageSize: q.get("pageSize") || 20,
     }));
-  }],
+  }, "public"],
 
   ["GET", /^\/api\/trip-filters$/, async (req, res, ctx) => {
-    sendJson(res, 200, db.listTripFilters(db.tripOwnerFilter(ctx.account)));
-  }],
+    sendJson(res, 200, db.listTripFilters(ctx.account));
+  }, "public"],
 
   ["POST", /^\/api\/trips$/, async (req, res, ctx) => {
-    const trip = db.createTrip(await readJson(req), ctx.account.id);
+    const body = await readJson(req);
+    rejectPastForMutation(ctx, body);
+    const trip = db.createTrip(body, ctx.account.id);
     res.setHeader("Location", `trips/${trip.id}`);
     sendJson(res, 201, trip);
   }, "write"],
 
   ["GET", /^\/api\/trips\/([^/]+)$/, async (req, res, ctx, id) => {
     requireTripAccess(ctx, id);
-    sendJson(res, 200, db.getTrip(id));
-  }],
+    // canEdit: darf DIESER Betrachter die Reise bearbeiten (Ampel-Freigabe im Browser)
+    sendJson(res, 200, { ...db.getTrip(id), canEdit: db.canEditTrip(ctx.account, id) });
+  }, "public"],
 
   ["PUT", /^\/api\/trips\/([^/]+)$/, async (req, res, ctx, id) => {
-    requireTripAccess(ctx, id);
-    sendJson(res, 200, db.updateTrip(id, await readJson(req)));
+    requireTripEdit(ctx, id);
+    const body = await readJson(req);
+    rejectPastForMutation(ctx, body);
+    sendJson(res, 200, db.updateTrip(id, body));
   }, "write"],
 
   ["DELETE", /^\/api\/trips\/([^/]+)$/, async (req, res, ctx, id) => {
-    requireTripAccess(ctx, id);
+    requireTripEdit(ctx, id);
     db.deleteTrip(id);
     sendEmpty(res, 204);
   }, "write"],
@@ -280,28 +310,53 @@ const routes = [
   // Foto oder Zeichenblatt sofort dauerhaft zur Reise speichern
   // { name, dataUrl, scene?, createdAt?, replaces? } -> das gespeicherte Bild
   ["POST", /^\/api\/trips\/([^/]+)\/images$/, async (req, res, ctx, id) => {
-    requireTripAccess(ctx, id);
+    requireTripEdit(ctx, id);
     sendJson(res, 201, db.addImage(id, await readJson(req)));
+  }, "write"],
+
+  /* ---- Stationen: sofort anlegen und entfernen (Bilder haengen daran) ---- */
+  ["POST", /^\/api\/trips\/([^/]+)\/stations$/, async (req, res, ctx, id) => {
+    requireTripEdit(ctx, id);
+    sendJson(res, 201, db.addStation(id, await readJson(req)));
+  }, "write"],
+
+  // Station entfernen - ihre Bilder werden zu allgemeinen Bildern der Reise
+  ["DELETE", /^\/api\/stations\/([^/]+)$/, async (req, res, ctx, id) => {
+    const tripId = db.stationTripId(id);
+    if (!tripId || !db.canAccessTrip(ctx.account, tripId)) throw new HttpError(404, `Station "${id}" nicht gefunden.`);
+    requireTripEdit(ctx, tripId);
+    sendJson(res, 200, db.deleteStation(id));
+  }, "write"],
+
+  // Bild sofort einer Station zuordnen: { stationId } (null = ohne Station)
+  ["PUT", /^\/api\/images\/([^/]+)\/station$/, async (req, res, ctx, id) => {
+    const tripId = imageTripId(id);
+    if (!tripId || !db.canAccessTrip(ctx.account, tripId)) throw new HttpError(404, `Bild "${id}" nicht gefunden.`);
+    requireTripEdit(ctx, tripId);
+    const body = await readJson(req);
+    sendJson(res, 200, db.setImageStation(id, body ? body.stationId : null));
   }, "write"],
 
   // Reihenfolge der Bilder sofort speichern: { ids: [...] }
   ["PUT", /^\/api\/trips\/([^/]+)\/image-order$/, async (req, res, ctx, id) => {
-    requireTripAccess(ctx, id);
+    requireTripEdit(ctx, id);
     const body = await readJson(req);
     sendJson(res, 200, { ids: db.setImageOrder(id, body && body.ids) });
   }, "write"],
 
   // Bearbeitetes Foto sofort auf sein Original zuruecksetzen -> das wiederhergestellte Bild
   ["POST", /^\/api\/images\/([^/]+)\/restore$/, async (req, res, ctx, id) => {
-    const image = db.getImage(id);
-    if (!image || !db.canAccessTrip(ctx.account, image.tripId)) throw new HttpError(404, `Bild "${id}" nicht gefunden.`);
+    const tripId = imageTripId(id);
+    if (!tripId || !db.canAccessTrip(ctx.account, tripId)) throw new HttpError(404, `Bild "${id}" nicht gefunden.`);
+    requireTripEdit(ctx, tripId);
     sendJson(res, 200, db.restoreOriginal(id));
   }, "write"],
 
   // Ein Bild sofort endgueltig loeschen
   ["DELETE", /^\/api\/images\/([^/]+)$/, async (req, res, ctx, id) => {
-    const image = db.getImage(id);
-    if (!image || !db.canAccessTrip(ctx.account, image.tripId)) throw new HttpError(404, `Bild "${id}" nicht gefunden.`);
+    const tripId = imageTripId(id);
+    if (!tripId || !db.canAccessTrip(ctx.account, tripId)) throw new HttpError(404, `Bild "${id}" nicht gefunden.`);
+    requireTripEdit(ctx, tripId);
     db.deleteImage(id);
     sendEmpty(res, 204);
   }, "write"],
@@ -314,7 +369,7 @@ const routes = [
     const body = Buffer.from(row.scene, "utf8");
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Length": body.length, "Cache-Control": "no-store" });
     res.end(body);
-  }],
+  }, "public"],
 
   ["GET", /^\/api\/images\/([^/]+)$/, async (req, res, ctx, id) => {
     const image = db.getImage(id);
@@ -343,7 +398,7 @@ const routes = [
       ETag: etag,
     });
     res.end(buf);
-  }],
+  }, "public"],
 ];
 
 /**
@@ -367,7 +422,7 @@ async function handle(req, res, pathname) {
       const account = db.getSessionAccount(token);
       if (access !== "public" && !account) throw new HttpError(401, "Bitte anmelden.");
       if (access === "write" && !db.canWrite(account)) {
-        throw new HttpError(403, "Dafür fehlen die Rechte – dieser Benutzer darf nur lesen.");
+        throw new HttpError(403, "Dafür fehlen die Rechte – dieser Benutzer darf keine Reisen erfassen.");
       }
       if (access === "admin" && account.role !== "admin") {
         throw new HttpError(403, "Die Benutzerverwaltung steht nur dem Admin zur Verfügung.");

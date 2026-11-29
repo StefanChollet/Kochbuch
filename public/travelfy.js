@@ -134,16 +134,21 @@ function tripActions(trip){
   const btn = (action, icon, label) =>
     `<button class="btn btn-icon menu-icon-btn menu-icon-${icon}" data-action="${action}" data-id="${escapeHtml(trip.id)}" title="${label}" aria-label="${label}">` +
     `<svg width="16" height="16" aria-hidden="true"><use href="#icon-${icon}"/></svg></button>`;
-  return canWrite()
+  return canWrite() && trip.canEdit
     ? btn("open", "edit", "Bearbeiten") + btn("delete", "delete", "Löschen")
     : btn("open", "view", "Ansehen");
+}
+
+const PHASE_LABELS = { running: "läuft", past: "vergangen", future: "geplant" };
+function phaseChip(phase){
+  return phase ? `<span class="phase-chip phase-${phase}">${PHASE_LABELS[phase]}</span>` : "";
 }
 
 function appendTripRow(trip){
   const tr = document.createElement("tr");
   tr.dataset.id = trip.id;
   tr.tabIndex = 0;
-  tr.title = canWrite() ? "Reise öffnen und bearbeiten" : "Reise ansehen";
+  tr.title = canWrite() && trip.canEdit ? "Reise öffnen und bearbeiten" : "Reise ansehen";
   const sub = [trip.category ? `<span class="category-chip">${escapeHtml(trip.category)}</span>` : "", truncate(trip.shortDesc, 80)]
     .filter(Boolean).join(" ");
   tr.innerHTML = `
@@ -152,7 +157,7 @@ function appendTripRow(trip){
       ${sub ? `<span class="trip-name-sub">${sub}</span>` : ""}
     </td>
     <td class="dest-cell col-dest">${escapeHtml(trip.destination || "–")}</td>
-    <td class="date-cell">${escapeHtml(formatRange(trip.startDate, trip.endDate) || "–")}</td>
+    <td class="date-cell">${escapeHtml(formatRange(trip.startDate, trip.endDate) || "–")}${phaseChip(trip.phase)}</td>
     <td class="owner-cell">${escapeHtml(trip.createdByName || "–")}</td>
     <td class="menu-cell">${tripActions(trip)}</td>
   `;
@@ -255,8 +260,8 @@ async function refreshTripFilters(){
   if(own && !owners.some(o => String(o.id) === own)) owners.push({ id: own, username: "(unbekannt)" });
   tripOwnerFilter.innerHTML = opt("", "Alle Benutzer") + owners.map(o => opt(String(o.id), o.username)).join("");
   tripOwnerFilter.value = own;
-  // Wer nur die eigenen Reisen sieht, braucht keinen Benutzer-Filter.
-  tripOwnerFilterWrap.hidden = !own && (currentUser && currentUser.role === "rw");
+  // Nur ein Ersteller im sichtbaren Bestand: Filter ueberfluessig
+  tripOwnerFilterWrap.hidden = !own && filters.owners.length < 2;
   markActiveFilters();
 }
 
@@ -340,8 +345,7 @@ upcomingList.addEventListener("keydown", (e) => {
    Start
    ========================================================================= */
 (async function init(){
-  const user = await requireUser();
-  if(!user) return;
+  await loadUser();     // ohne Anmeldung: "jeder"
   onUsersChanged = () => Promise.all([loadTrips({ keepLoaded: true }), loadUpcoming()]);
   // Ampel umgeschaltet: Bearbeiten/Loeschen bzw. Ansehen in jeder Zeile neu zeichnen.
   document.addEventListener("travelfy:modus", renderTripTable);

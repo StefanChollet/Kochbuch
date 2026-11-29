@@ -75,8 +75,12 @@
           <input type="text" id="stationNoteInput" placeholder="Datum oder Notiz" maxlength="60">
           <button type="button" id="addStationBtn" class="btn btn-secondary btn-small">Hinzufügen</button>
         </div>
-        <ul id="stationList" class="item-list"></ul>
+        <ul id="stationList" class="station-list"></ul>
         <p id="stationEmptyState" class="empty-state empty-state-small" hidden>Noch keine Stationen erfasst.</p>
+        <!-- Am Schluss: alle Stationen nacheinander, jede mit Titelfolie -->
+        <div class="station-slides-all">
+          <button type="button" id="allStationsSlideBtn" class="btn btn-secondary" hidden title="Alle Stationen nacheinander als Dia-Show – jede beginnt mit einer Titelfolie">▶ Dia-Show aller Stationen</button>
+        </div>
       </fieldset>
 
       <!-- Reisebericht: gleicher Block-Rahmen wie Reiseart und Stationen -->
@@ -86,7 +90,8 @@
       </fieldset>
 
       <fieldset class="field-group">
-        <legend>Bilder</legend>
+        <legend>Allgemeine Bilder</legend>
+        <p class="group-hint">Bilder ohne Station – über das Menü ⋯ oder per Ziehen einer Station zuordnen.</p>
         <label class="upload-label" for="imageInput">Bild(er) hochladen</label>
         <input type="file" id="imageInput" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" multiple>
         <div id="imageList" class="image-list"></div>
