@@ -149,11 +149,11 @@ Ferien-Symbol) und dem Zeitraum („läuft gerade“ / „geplant“ / „vergan
 
 ## Stationen
 
-Oben im Block stehen die **Positionen**: alle Stationen mit Nummer, Ort,
+Oben im Block steht die Liste **Alle Stationen**: jede Station mit Nummer, Ort,
 Datum/Notiz und Anzahl Bilder – ein Klick springt zur Station. **„🗓 Für jeden Tag
 eine Station anlegen“** erzeugt von Ankunft bis Abflug „Tag 1“, „Tag 2“ … mit Datum
 (bereits vorhandene Tage werden übersprungen, höchstens 60). Jede Station hat
-**↑ Zu den Positionen**, um von dort die nächste Dia-Show zu starten.
+**↑ Zu den Stationen**, um von dort die nächste Dia-Show zu starten.
 
 Jede Station ist ein eigener Block auf der Detailseite: Ort, Datum/Notiz,
 **eigener Reisebericht / Notizen**, **eigene Bilder** (📷 Bilder hochladen,

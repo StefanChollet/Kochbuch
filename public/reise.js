@@ -221,15 +221,15 @@ function renderStationList(){
         </label>
         <button type="button" class="btn btn-secondary btn-small write-only" data-action="station-draw">🎨 Zeichnen</button>
         <button type="button" class="btn btn-secondary btn-small" data-action="station-slides" title="Bilder dieser Station als Dia-Show">▶ Dia-Show</button>
-        <button type="button" class="btn btn-ghost btn-small station-back" data-action="station-back" title="Zurück zur Liste aller Stationen – zur nächsten Dia-Show">↑ Zu den Positionen</button>
+        <button type="button" class="btn btn-ghost btn-small station-back" data-action="station-back" title="Zurück zur Liste aller Stationen – zur nächsten Dia-Show">↑ Zu den Stationen</button>
       </div>
     </li>
   `).join("");
   document.getElementById("allStationsSlideBtn").hidden = workingStations.length === 0;
-  renderImageList();     // zeichnet auch die Positionen
+  renderImageList();     // zeichnet auch die Stationen-Liste
 }
 
-/** Positionen: alle Stationen auf einen Blick - Knopf springt zur Station. */
+/** Liste "Alle Stationen": auf einen Blick - Knopf springt zur Station. */
 function renderStationIndex(){
   const list = document.getElementById("stationIndex");
   document.getElementById("stationIndexWrap").hidden = workingStations.length === 0 && readOnly;
@@ -305,7 +305,7 @@ document.getElementById("daysToStationsBtn").addEventListener("click", async () 
   }
   btn.disabled = false;
   renderStationList();
-  showStatus(`${missing.length} Station(en) angelegt – über „Positionen“ springst du zu jedem Tag.`, "success");
+  showStatus(`${missing.length} Station(en) angelegt – über „Alle Stationen“ springst du zu jedem Tag.`, "success");
 });
 
 stationList.addEventListener("input", (e) => {
@@ -327,7 +327,7 @@ stationList.addEventListener("click", (e) => {
   else if(e.target.closest('button[data-action="station-back"]')) backToPositions(st);
 });
 
-/** Zurueck zu den Positionen - der Knopf dieser Station bekommt den Fokus. */
+/** Zurueck zur Liste "Alle Stationen" - der Knopf dieser Station bekommt den Fokus. */
 function backToPositions(st){
   const wrap = document.getElementById("stationIndexWrap");
   wrap.scrollIntoView({ behavior: "smooth", block: "start" });
