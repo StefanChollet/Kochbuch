@@ -62,7 +62,7 @@ travelfy.sqlite  die Datenbank (wird beim ersten Start angelegt, nicht im Repo)
 |---|---|
 | `trips` | Name, Kurzbeschreibung, Reiseziel, Von/Bis (`JJJJ-MM-TT`), Reisebericht, Ersteller (`created_by` → `accounts`), Zeitstempel |
 | `trip_categories` | Reiseart, höchstens eine je Reise, `ON DELETE CASCADE` |
-| `stations` | Stationen (Ort + Datum/Notiz) in Reihenfolge, `ON DELETE CASCADE` |
+| `stations` | Stationen (Name, von/bis `date_from`/`date_to`, Notiz, Bericht) in Reihenfolge, `ON DELETE CASCADE` |
 | `images` | nur **Metadaten** der Bilder: Name, MIME-Typ, Grösse, Dateiname (`file`), Zeichenblatt-Datei (`scene_file`), Reihenfolge, Erstellzeit; `ON DELETE CASCADE` |
 
 **Bilddaten liegen als Dateien**, nicht in der Datenbank: im Bilder-Ordner
@@ -141,7 +141,7 @@ Ferien-Symbol) und dem Zeitraum („läuft gerade“ / „geplant“ / „vergan
   Bild der Reise. Ohne Bilder: eine **Ferien-Illustration passend zur Reiseart**
   (`public/ferien.js`, selbst gezeichnete SVG-Szenen: Strand, Berge, Ski, Schiff,
   Zelt, Strasse, Wellness, Kultur, Stadt, sonst Flugzeug).
-- Die **Eingabefelder** (Reisedaten, Reiseart) erscheinen nur beim Bearbeiten
+- Die **Eingabefelder** (ein Block „Allgemein – Reisedaten und Reiseart“) erscheinen nur beim Bearbeiten
   (Ampel Grün); der Kopfbereich folgt den Eingaben sofort. Die **Reiseart** wählt
   man über Kacheln mit Ferien-Symbolen (oder eigene Eingabe).
 - Wer nur ansieht, sieht den Kopfbereich ohne Felder; leere Berichte sind dann
@@ -149,16 +149,25 @@ Ferien-Symbol) und dem Zeitraum („läuft gerade“ / „geplant“ / „vergan
 
 ## Stationen
 
-Oben im Block steht die Liste **Alle Stationen**: jede Station mit Nummer, Ort,
-Datum/Notiz und Anzahl Bilder – ein Klick springt zur Station. **„🗓 Für jeden Tag
-eine Station anlegen“** erzeugt von Ankunft bis Abflug „Tag 1“, „Tag 2“ … mit Datum
-(bereits vorhandene Tage werden übersprungen, höchstens 60). Jede Station hat
-**↑ Zu den Stationen**, um von dort die nächste Dia-Show zu starten.
+Reihenfolge der Detailseite: Kopfbereich (allgemeine Angaben) → **Stationen** →
+Reisebericht → Allgemeine Bilder.
 
-Jede Station ist ein eigener Block auf der Detailseite: Ort, Datum/Notiz,
+Der Block Stationen ist eine **Liste**: je Station ein Eintrag mit Nummer, **Name,
+von, bis**, Anzahl Bilder und am Ende dem Knopf **„Öffnen ▸“**. Erst der Klick
+darauf zeigt den Block dieser Station – immer nur einer ist offen; der Knopf wird
+dann zu „Schliessen ✕“, ebenso schliesst **↑ Zu den Stationen** im Block und führt
+zurück zur Liste (für die nächste Dia-Show). Neue Stationen: Name, von, bis →
+„Hinzufügen“ (der Block der neuen Station öffnet sich gleich; „bis“ übernimmt
+„von“, wenn leer). **„🗓 Für jeden Tag eine Station anlegen“** erzeugt von Ankunft
+bis Abflug „Tag 1“, „Tag 2“ … mit von = bis = dieser Tag (Tage, die schon eine
+Station abdeckt, werden übersprungen, höchstens 60). „bis“ vor „von“ wird abgelehnt.
+Schema 7 (`stations.date_from`, `date_to`): ein Datum, das bisher allein in der
+Notiz stand („13.12.2026“ oder „Mo., 13.12.“), wird beim ersten Start zu von/bis.
+
+Der Block einer Station: Name, von, bis, Notiz,
 **eigener Reisebericht / Notizen**, **eigene Bilder** (📷 Bilder hochladen,
 🎨 Zeichnen, ✎ Bearbeiten, ↺ Original, Menü, Ziehen) und **▶ Dia-Show** (Titelfolie
-mit Nummer, Ort und Datum, dann die Bilder der Station). Am Ende des Blocks:
+mit Nummer, Name und von – bis, dann die Bilder der Station). Am Ende des Blocks:
 **▶ Dia-Show aller Stationen** – Station für Station, jede mit ihrer Titelfolie.
 
 - **Anlegen** (*Hinzufügen*) und **Entfernen** (✕, mit Rückfrage) gelten sofort;

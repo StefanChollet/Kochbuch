@@ -50,9 +50,9 @@
 
       <p id="tripOwnerInfo" class="trip-owner-info" hidden></p>
 
-      <!-- Eingabefelder: nur beim Bearbeiten (Ampel Gruen) - sonst zeigt der Kopfbereich alles -->
+      <!-- Allgemein bearbeiten: nur bei Ampel Gruen - sonst zeigt der Kopfbereich alles -->
       <fieldset class="field-group edit-only">
-        <legend>Reisedaten</legend>
+        <legend>Allgemein – Reisedaten und Reiseart</legend>
         <label class="field">
           <span>Reisetitel</span>
           <input type="text" id="tripName" required maxlength="80" placeholder="z.B. Sommer in der Provence">
@@ -77,11 +77,9 @@
             <input type="date" id="tripEndDate">
           </label>
         </div>
-      </fieldset>
 
-      <!-- Reiseart: hoechstens ein Eintrag - Kacheln mit Ferien-Symbolen oder eigene Eingabe -->
-      <fieldset class="field-group edit-only">
-        <legend>Reiseart</legend>
+        <!-- Reiseart: hoechstens ein Eintrag - Kacheln mit Ferien-Symbolen oder eigene Eingabe -->
+        <h3 class="group-subtitle">Reiseart</h3>
         <div id="categoryTiles" class="category-tiles" role="group" aria-label="Reiseart wählen"></div>
         <div class="add-row" id="categoryAddRow">
           <input type="text" id="categoryNameInput" list="categoryOptionsList" placeholder="Reiseart wählen oder neu eingeben" maxlength="40">
@@ -92,22 +90,21 @@
         <p id="categoryEmptyState" class="empty-state empty-state-small" hidden>Noch keine Reiseart erfasst.</p>
       </fieldset>
 
-      <!-- Stationen: Ort + Datum/Notiz, in Reihenfolge -->
+      <!-- Stationen: Liste (Name, von, bis) - der Knopf am Ende eines Eintrags oeffnet den Block der Station -->
       <fieldset class="field-group" id="stationsBlock">
         <legend>Stationen</legend>
-        <!-- Alle Stationen auf einen Blick, Knopf springt zur Station -->
-        <nav class="station-index-wrap" id="stationIndexWrap" aria-labelledby="stationIndexTitle">
-          <h3 class="station-index-title" id="stationIndexTitle">Alle Stationen</h3>
+        <nav class="station-index-wrap" id="stationIndexWrap" aria-label="Liste der Stationen">
           <ol id="stationIndex" class="station-index"></ol>
           <button type="button" id="daysToStationsBtn" class="btn btn-secondary btn-small write-only" hidden title="Von Ankunft bis Abflug für jeden Tag eine Station anlegen">🗓 Für jeden Tag eine Station anlegen</button>
         </nav>
-        <div class="add-row">
-          <input type="text" id="stationNameInput" placeholder="Ort / Station" maxlength="80">
-          <input type="text" id="stationNoteInput" placeholder="Datum oder Notiz" maxlength="60">
+        <div class="add-row station-add-row">
+          <input type="text" id="stationNameInput" placeholder="Name der Station" maxlength="80" aria-label="Name der neuen Station">
+          <label class="station-add-date"><span>von</span><input type="date" id="stationFromInput" aria-label="Neue Station von"></label>
+          <label class="station-add-date"><span>bis</span><input type="date" id="stationToInput" aria-label="Neue Station bis"></label>
           <button type="button" id="addStationBtn" class="btn btn-secondary btn-small">Hinzufügen</button>
         </div>
+        <!-- Block der geoeffneten Station (immer nur einer sichtbar) -->
         <ul id="stationList" class="station-list"></ul>
-        <p id="stationEmptyState" class="empty-state empty-state-small" hidden>Noch keine Stationen erfasst.</p>
         <!-- Am Schluss: alle Stationen nacheinander, jede mit Titelfolie -->
         <div class="station-slides-all">
           <button type="button" id="allStationsSlideBtn" class="btn btn-secondary" hidden title="Alle Stationen nacheinander als Dia-Show – jede beginnt mit einer Titelfolie">▶ Dia-Show aller Stationen</button>

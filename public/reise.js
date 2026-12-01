@@ -20,9 +20,9 @@ const categoryNameInput = document.getElementById("categoryNameInput");
 const categoryOptionsList = document.getElementById("categoryOptionsList");
 const categoryAddRow = document.getElementById("categoryAddRow");
 const stationList = document.getElementById("stationList");
-const stationEmptyState = document.getElementById("stationEmptyState");
 const stationNameInput = document.getElementById("stationNameInput");
-const stationNoteInput = document.getElementById("stationNoteInput");
+const stationFromInput = document.getElementById("stationFromInput");
+const stationToInput = document.getElementById("stationToInput");
 const imageInput = document.getElementById("imageInput");
 const imageListEl = document.getElementById("imageList");
 const saveTripBtn = document.getElementById("saveTripBtn");
@@ -34,7 +34,8 @@ let readOnly = false;
 let dirty = false;           // ungespeicherte Aenderungen -> Nachfrage beim Verlassen
 let leaving = false;         // gewollter Seitenwechsel (nach Speichern/Loeschen)
 let workingCategories = [];  // [{key, name}] - hoechstens ein Eintrag
-let workingStations = [];    // [{key, id, name, note, report}] - id fehlt nur bei einer noch neuen Reise
+let workingStations = [];    // [{key, id, name, note, dateFrom, dateTo, report}] - id fehlt nur bei einer noch neuen Reise
+let openStationKey = null;   // Station, deren Block gerade offen ist (hoechstens einer)
 let workingImages = [];      // gespeichert: {key, id, name, url, stationKey} | neu: {key, name, dataUrl, isNew, stationKey}
 
 /* ---- Kopfbereich: Titelbild bzw. Ferien-Illustration mit den Eckdaten ---- */
@@ -192,23 +193,41 @@ categoryNameInput.addEventListener("keydown", (e) => {
 });
 
 /* ---- Stationen ----
-   Jede Station ist ein eigener Block: Ort, Datum/Notiz, eigener Reisebericht,
-   eigene Bilder (hochladen, zeichnen, bearbeiten, ordnen) und eine Dia-Show.
+   Oben eine Liste aller Stationen (Name, von, bis); der Knopf am Ende eines
+   Eintrags oeffnet den Block der Station - immer nur einer ist offen.
+   Der Block: Name, von/bis, Notiz, eigener Reisebericht, eigene Bilder
+   (hochladen, zeichnen, bearbeiten, ordnen) und eine Dia-Show.
    Anlegen und Entfernen gelten sofort (Bilder haengen an der Station);
-   Name, Notiz und Bericht werden mit "Speichern" gesichert. Beim Entfernen
+   Name, Daten, Notiz und Bericht werden mit "Speichern" gesichert. Beim Entfernen
    werden die Bilder der Station zu allgemeinen Bildern. */
 const stationByKey = (key) => workingStations.find(st => st.key === key) || null;
 
+const isoOf = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+const fmtDate = (iso) => iso ? parseDay(iso).toLocaleDateString("de-CH", { day: "2-digit", month: "2-digit", year: "numeric" }) : "";
+/** "13.12.2026" oder "13.12.2026 – 15.12.2026" (fuer die Titelfolie). */
+function stationRange(st){
+  if(!st.dateFrom) return "";
+  return st.dateTo && st.dateTo !== st.dateFrom ? `${fmtDate(st.dateFrom)} – ${fmtDate(st.dateTo)}` : fmtDate(st.dateFrom);
+}
+const freshStation = (fields) => ({ key: makeId(), id: null, name: "", note: "", dateFrom: "", dateTo: "", report: "", ...fields });
+const fromServer = (saved) => ({ key: saved.id, id: saved.id, name: saved.name, note: saved.note || "",
+  dateFrom: saved.dateFrom || "", dateTo: saved.dateTo || "", report: saved.report || "" });
+
+/** Bloecke aller Stationen - sichtbar ist nur der geoeffnete. */
 function renderStationList(){
-  stationEmptyState.hidden = workingStations.length > 0;
+  if(openStationKey && !stationByKey(openStationKey)) openStationKey = null;
   const dis = readOnly ? " disabled" : "";
   stationList.innerHTML = workingStations.map((st, index) => `
-    <li class="station-card" data-key="${escapeHtml(st.key)}" id="station-${escapeHtml(st.key)}" tabindex="-1">
+    <li class="station-card" data-key="${escapeHtml(st.key)}" id="station-${escapeHtml(st.key)}" tabindex="-1"${st.key === openStationKey ? "" : " hidden"}>
       <div class="station-head">
         <span class="station-pos" aria-hidden="true">${index + 1}</span>
-        <input type="text" class="station-edit-name" value="${escapeHtml(st.name)}" maxlength="80" aria-label="Ort der Station ${index + 1}"${dis}>
-        <input type="text" class="station-edit-note station-note" value="${escapeHtml(st.note)}" maxlength="60" aria-label="Datum oder Notiz zu Station ${index + 1}" placeholder="Datum oder Notiz"${dis}>
-        <button type="button" class="btn btn-icon" data-action="remove-station" aria-label="Station ${index + 1} entfernen" title="Station entfernen – ihre Bilder kommen zu den allgemeinen Bildern">✕</button>
+        <input type="text" class="station-edit-name" value="${escapeHtml(st.name)}" maxlength="80" aria-label="Name der Station ${index + 1}"${dis}>
+        <button type="button" class="btn btn-icon write-only" data-action="remove-station" aria-label="Station ${index + 1} entfernen" title="Station entfernen – ihre Bilder kommen zu den allgemeinen Bildern">✕</button>
+      </div>
+      <div class="station-dates">
+        <label class="station-date"><span>von</span><input type="date" class="station-edit-from" value="${escapeHtml(st.dateFrom)}"${dis}></label>
+        <label class="station-date"><span>bis</span><input type="date" class="station-edit-to" value="${escapeHtml(st.dateTo)}"${dis}></label>
+        <input type="text" class="station-edit-note station-note" value="${escapeHtml(st.note)}" maxlength="60" aria-label="Notiz zu Station ${index + 1}" placeholder="Notiz"${dis}${readOnly && !st.note ? " hidden" : ""}>
       </div>
       <label class="station-report-label"${readOnly && !st.report ? " hidden" : ""}>
         <span>Reisebericht / Notizen</span>
@@ -221,45 +240,56 @@ function renderStationList(){
         </label>
         <button type="button" class="btn btn-secondary btn-small write-only" data-action="station-draw">🎨 Zeichnen</button>
         <button type="button" class="btn btn-secondary btn-small" data-action="station-slides" title="Bilder dieser Station als Dia-Show">▶ Dia-Show</button>
-        <button type="button" class="btn btn-ghost btn-small station-back" data-action="station-back" title="Zurück zur Liste aller Stationen – zur nächsten Dia-Show">↑ Zu den Stationen</button>
+        <button type="button" class="btn btn-ghost btn-small station-back" data-action="station-back" title="Block schliessen und zurück zur Liste der Stationen – zur nächsten Dia-Show">↑ Zu den Stationen</button>
       </div>
     </li>
   `).join("");
   document.getElementById("allStationsSlideBtn").hidden = workingStations.length === 0;
-  renderImageList();     // zeichnet auch die Stationen-Liste
+  renderImageList();     // zeichnet auch die Liste der Stationen
 }
 
-/** Liste "Alle Stationen": auf einen Blick - Knopf springt zur Station. */
+/** Liste der Stationen: Name, von, bis - der Knopf am Ende oeffnet den Block der Station. */
 function renderStationIndex(){
   const list = document.getElementById("stationIndex");
   document.getElementById("stationIndexWrap").hidden = workingStations.length === 0 && readOnly;
+  const hint = readOnly ? "." : ` – unten eine anlegen${tripStartDateInput.value && tripEndDateInput.value ? " oder für jeden Tag eine" : ""}.`;
   list.innerHTML = workingStations.map((st, index) => {
     const n = workingImages.filter(i => i.stationKey === st.key).length;
+    const open = st.key === openStationKey;
     return `
-      <li>
-        <button type="button" class="station-index-item" data-goto="${escapeHtml(st.key)}" title="Zur Station ${index + 1}: ${escapeHtml(st.name)}">
-          <span class="station-pos" aria-hidden="true">${index + 1}</span>
-          <span class="station-index-text">
-            <span class="station-index-name">${escapeHtml(st.name || "Station")}</span>
-            ${st.note ? `<span class="station-index-note">${escapeHtml(st.note)}</span>` : ""}
-          </span>
-          <span class="station-index-count">${n ? `📷 ${n}` : ""}</span>
-          <span class="station-index-go" aria-hidden="true">Zur Station ↓</span>
-        </button>
+      <li class="station-index-item${open ? " is-open" : ""}">
+        <span class="station-pos" aria-hidden="true">${index + 1}</span>
+        <span class="station-index-name">${escapeHtml(st.name || "Station")}</span>
+        <span class="station-index-date"><small>von</small> ${st.dateFrom ? fmtDate(st.dateFrom) : "–"}</span>
+        <span class="station-index-date"><small>bis</small> ${st.dateTo ? fmtDate(st.dateTo) : "–"}</span>
+        <span class="station-index-count" title="${n} Bild(er)">${n ? `📷 ${n}` : ""}</span>
+        <button type="button" class="btn btn-small station-open-btn ${open ? "btn-ghost" : "btn-secondary"}" data-open="${escapeHtml(st.key)}"
+          aria-expanded="${open}" aria-controls="station-${escapeHtml(st.key)}"
+          title="${open ? "Block dieser Station schliessen" : `Block der Station ${index + 1} öffnen: Bilder, Bericht, Dia-Show`}">${open ? "Schliessen ✕" : "Öffnen ▸"}</button>
       </li>`;
-  }).join("") || `<li class="empty-state empty-state-small">Noch keine Stationen – unten eine anlegen${tripStartDateInput.value && tripEndDateInput.value ? " oder für jeden Tag eine" : ""}.</li>`;
+  }).join("") || `<li class="empty-state empty-state-small">Noch keine Stationen${hint}</li>`;
 }
 
-document.getElementById("stationIndex").addEventListener("click", (e) => {
-  const btn = e.target.closest("button[data-goto]");
-  if(!btn) return;
-  const card = document.getElementById(`station-${btn.dataset.goto}`);
+/** Block einer Station oeffnen (ein anderer offener schliesst sich) bzw. mit null schliessen. */
+function openStation(key, { focus = true } = {}){
+  openStationKey = key;
+  stationList.querySelectorAll("li.station-card").forEach(card => { card.hidden = card.dataset.key !== key; });
+  renderStationIndex();
+  if(!key || !focus) return;
+  const card = document.getElementById(`station-${key}`);
   if(!card) return;
   card.scrollIntoView({ behavior: "smooth", block: "start" });
   card.focus({ preventScroll: true });
+}
+
+document.getElementById("stationIndex").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-open]");
+  if(!btn) return;
+  if(btn.dataset.open === openStationKey) backToPositions(stationByKey(openStationKey));
+  else openStation(btn.dataset.open);
 });
 
-/* Fuer jeden Tag von Ankunft bis Abflug eine Station ("Tag 1" ... mit Datum) */
+/* Fuer jeden Tag von Ankunft bis Abflug eine Station ("Tag 1" ... von = bis = dieser Tag) */
 const MAX_DAY_STATIONS = 60;
 function tripDays(){
   const start = tripStartDateInput.value, end = tripEndDateInput.value;
@@ -269,9 +299,10 @@ function tripDays(){
   return days;
 }
 
+/** Tage der Reise, die noch keine Station abdeckt. */
 function missingDays(){
-  const notes = new Set(workingStations.map(st => st.note.trim()));
-  return tripDays().map((d, i) => ({ name: `Tag ${i + 1}`, note: shortDay(d) })).filter(x => !notes.has(x.note));
+  const covered = (iso) => workingStations.some(st => st.dateFrom && st.dateFrom <= iso && iso <= (st.dateTo || st.dateFrom));
+  return tripDays().map((d, i) => ({ name: `Tag ${i + 1}`, dateFrom: isoOf(d), dateTo: isoOf(d) })).filter(x => !covered(x.dateFrom));
 }
 
 function updateDaysButton(){
@@ -286,35 +317,45 @@ document.getElementById("daysToStationsBtn").addEventListener("click", async () 
   if(readOnly) return;
   const missing = missingDays();
   if(!missing.length) return;
-  if(!window.confirm(`${missing.length} Station(en) anlegen – ${missing[0].name} (${missing[0].note}) bis ${missing[missing.length - 1].name} (${missing[missing.length - 1].note})?`)) return;
+  const first = missing[0], last = missing[missing.length - 1];
+  if(!window.confirm(`${missing.length} Station(en) anlegen – ${first.name} (${fmtDate(first.dateFrom)}) bis ${last.name} (${fmtDate(last.dateFrom)})?`)) return;
   const btn = document.getElementById("daysToStationsBtn");
   btn.disabled = true;
   for(const day of missing){
     if(tripId){
       try{
-        const saved = await API.post(`/trips/${enc(tripId)}/stations`, day);
-        workingStations.push({ key: saved.id, id: saved.id, name: saved.name, note: saved.note, report: "" });
+        workingStations.push(fromServer(await API.post(`/trips/${enc(tripId)}/stations`, day)));
       }catch(err){
         showStatus(`Station ${day.name} konnte nicht angelegt werden: ${err.message}`, "error");
         break;
       }
     }else{
-      workingStations.push({ key: makeId(), id: null, name: day.name, note: day.note, report: "" });
+      workingStations.push(freshStation(day));
       dirty = true;
     }
   }
   btn.disabled = false;
   renderStationList();
-  showStatus(`${missing.length} Station(en) angelegt – über „Alle Stationen“ springst du zu jedem Tag.`, "success");
+  showStatus(`${missing.length} Station(en) angelegt – mit „Öffnen“ in der Liste kommst du zu jedem Tag.`, "success");
 });
 
 stationList.addEventListener("input", (e) => {
   const st = stationByKey(e.target.closest("li.station-card")?.dataset.key);
   if(!st) return;
-  if(e.target.classList.contains("station-edit-name")) st.name = e.target.value;
-  if(e.target.classList.contains("station-edit-note")) st.note = e.target.value;
-  if(e.target.classList.contains("station-report")) st.report = e.target.value;
-  if(!e.target.classList.contains("station-report")){ renderStationIndex(); updateDaysButton(); }
+  const cl = e.target.classList;
+  if(cl.contains("station-edit-name")) st.name = e.target.value;
+  if(cl.contains("station-edit-note")) st.note = e.target.value;
+  if(cl.contains("station-report")) st.report = e.target.value;
+  if(cl.contains("station-edit-from")){
+    st.dateFrom = e.target.value;
+    // "bis" folgt, solange es leer ist oder davor laege
+    if(st.dateFrom && (!st.dateTo || st.dateTo < st.dateFrom)){
+      st.dateTo = st.dateFrom;
+      e.target.closest("li.station-card").querySelector(".station-edit-to").value = st.dateTo;
+    }
+  }
+  if(cl.contains("station-edit-to")) st.dateTo = e.target.value;
+  if(!cl.contains("station-report")){ renderStationIndex(); updateDaysButton(); }
 });
 
 stationList.addEventListener("click", (e) => {
@@ -327,11 +368,12 @@ stationList.addEventListener("click", (e) => {
   else if(e.target.closest('button[data-action="station-back"]')) backToPositions(st);
 });
 
-/** Zurueck zur Liste "Alle Stationen" - der Knopf dieser Station bekommt den Fokus. */
+/** Block schliessen, zurueck zur Liste - der Knopf dieser Station bekommt den Fokus. */
 function backToPositions(st){
+  openStation(null);
   const wrap = document.getElementById("stationIndexWrap");
   wrap.scrollIntoView({ behavior: "smooth", block: "start" });
-  wrap.querySelector(`button[data-goto="${CSS.escape(st.key)}"]`)?.focus({ preventScroll: true });
+  if(st) wrap.querySelector(`button[data-open="${CSS.escape(st.key)}"]`)?.focus({ preventScroll: true });
 }
 
 stationList.addEventListener("change", (e) => {
@@ -366,36 +408,48 @@ function removeStation(st){
   uploadQueue = job.catch(() => {});
 }
 
-/** Eingetippte Station uebernehmen - bei einer gespeicherten Reise sofort auf dem Server. */
+/** Eingetippte Station uebernehmen - bei einer gespeicherten Reise sofort auf dem Server.
+    Der Block der neuen Station oeffnet sich gleich. */
 async function takePendingStation(){
   const name = stationNameInput.value.trim();
-  const note = stationNoteInput.value.trim();
+  const dateFrom = stationFromInput.value;
+  const dateTo = stationToInput.value || dateFrom;
   if(!name) return "";
-  stationNameInput.value = "";
-  stationNoteInput.value = "";
+  if(dateFrom && dateTo < dateFrom){
+    showStatus("Bei der neuen Station liegt „bis“ vor „von“.", "error");
+    stationToInput.focus();
+    return "";
+  }
+  const reset = (n, f, t) => { stationNameInput.value = n; stationFromInput.value = f; stationToInput.value = t; };
+  reset("", "", "");
+  let st;
   if(tripId){
     try{
-      const saved = await API.post(`/trips/${enc(tripId)}/stations`, { name, note });
-      workingStations.push({ key: saved.id, id: saved.id, name: saved.name, note: saved.note, report: "" });
-      showStatus(`Station „${saved.name}“ angelegt – jetzt kannst du Bilder und einen Bericht dazufügen.`, "success");
+      st = fromServer(await API.post(`/trips/${enc(tripId)}/stations`, { name, dateFrom, dateTo }));
+      showStatus(`Station „${st.name}“ angelegt – jetzt kannst du Bilder und einen Bericht dazufügen.`, "success");
     }catch(err){
-      stationNameInput.value = name;
-      stationNoteInput.value = note;
+      reset(name, dateFrom, dateTo);
       showStatus(`Station konnte nicht angelegt werden: ${err.message}`, "error");
       return "";
     }
   }else{
-    workingStations.push({ key: makeId(), id: null, name, note, report: "" });
+    st = freshStation({ name, dateFrom, dateTo });
     dirty = true;
   }
+  workingStations.push(st);
+  openStationKey = st.key;
   renderStationList();
   return name;
 }
 
+// "von" gewaehlt: "bis" schlaegt denselben Tag vor
+stationFromInput.addEventListener("change", () => {
+  if(stationFromInput.value && (!stationToInput.value || stationToInput.value < stationFromInput.value)) stationToInput.value = stationFromInput.value;
+});
 document.getElementById("addStationBtn").addEventListener("click", async () => {
   if(await takePendingStation()) stationNameInput.focus();
 });
-[stationNameInput, stationNoteInput].forEach(input => input.addEventListener("keydown", async (e) => {
+[stationNameInput, stationFromInput, stationToInput].forEach(input => input.addEventListener("keydown", async (e) => {
   if(e.key !== "Enter") return;
   e.preventDefault();
   if(await takePendingStation()) stationNameInput.focus();
@@ -643,7 +697,7 @@ function tripPayload(){
     endDate: tripEndDateInput.value,
     longText: tripLongTextInput.value,
     categories: workingCategories.map(c => c.name),
-    stations: workingStations.map(s => ({ id: s.id || undefined, name: s.name, note: s.note, report: s.report || "" })),
+    stations: workingStations.map(s => ({ id: s.id || undefined, name: s.name, note: s.note, dateFrom: s.dateFrom, dateTo: s.dateTo, report: s.report || "" })),
   };
 }
 
@@ -718,7 +772,7 @@ function slideList(){
   return [...groupList(null), ...workingStations.flatMap(st => groupList(st.key))].map(toSlide);
 }
 
-/** Titelfolie einer Station (Nummer, Ort, Datum/Notiz) als Bild. */
+/** Titelfolie einer Station (Nummer, Name, von - bis, Notiz) als Bild. */
 function stationTitleSlide(st){
   const index = workingStations.indexOf(st) + 1;
   const c = document.createElement("canvas");
@@ -736,10 +790,11 @@ function stationTitleSlide(st){
   g.font = `700 ${size}px 'Source Serif 4', Georgia, serif`;
   while(g.measureText(st.name).width > 1400 && size > 40){ size -= 6; g.font = `700 ${size}px 'Source Serif 4', Georgia, serif`; }
   g.fillText(st.name, 800, 540);
-  if(st.note){
+  const sub = [stationRange(st), st.note].filter(Boolean).join(" · ");
+  if(sub){
     g.fillStyle = "#e9ddaa";
     g.font = "400 48px 'IBM Plex Sans', system-ui, sans-serif";
-    g.fillText(st.note, 800, 640);
+    g.fillText(sub, 800, 640);
   }
   return { src: c.toDataURL("image/jpeg", 0.9), name: `Station ${index}: ${st.name}` };
 }
@@ -1180,7 +1235,7 @@ function fillForm(trip, options){
     tripEndDateInput.value = trip.endDate || "";
     tripLongTextInput.value = trip.longText || "";
     workingCategories = (trip.categories || []).map(name => ({ key: makeId(), name }));
-    workingStations = (trip.stations || []).map(s => ({ key: s.id, id: s.id, name: s.name, note: s.note || "", report: s.report || "" }));
+    workingStations = (trip.stations || []).map(fromServer);
     workingImages = (trip.images || []).map(i => ({ key: i.id, id: i.id, name: i.name, url: i.url, hasScene: !!i.hasScene,
       hasOriginal: !!i.hasOriginal, originalName: i.originalName || null, createdAt: i.createdAt || undefined,
       stationKey: i.stationId || null }));
@@ -1203,9 +1258,15 @@ tripForm.addEventListener("submit", async (e) => {
     tripNameInput.focus();
     return;
   }
-  if(stationNoteInput.value.trim() && !stationNameInput.value.trim()){
-    showStatus("Zur eingetippten Notiz fehlt noch der Ort der Station.", "error");
+  if((stationFromInput.value || stationToInput.value) && !stationNameInput.value.trim()){
+    showStatus("Zum eingetippten Datum fehlt noch der Name der Station.", "error");
     stationNameInput.focus();
+    return;
+  }
+  const badStation = workingStations.find(st => st.dateFrom && st.dateTo && st.dateTo < st.dateFrom);
+  if(badStation){
+    showStatus(`Bei der Station „${badStation.name}“ liegt „bis“ vor „von“.`, "error");
+    openStation(badStation.key);
     return;
   }
   if(tripStartDateInput.value && tripEndDateInput.value && tripEndDateInput.value < tripStartDateInput.value){

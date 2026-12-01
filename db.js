@@ -25,7 +25,8 @@ const path = require("node:path");
 // 4: bearbeitete Fotos behalten ihr Original (images.original_file/_mime/_name) - wiederherstellbar
 // 5: Stationen mit eigenem Bericht (stations.report), Bilder gehoeren optional zu einer Station (images.station_id)
 // 6: Titelbild einer Reise (trips.cover_image_id) fuer den Kopfbereich der Detailseite
-const SCHEMA_VERSION = 6;
+// 7: Stationen mit Zeitraum (stations.date_from/date_to); ein Datum in der Notiz wird uebernommen
+const SCHEMA_VERSION = 7;
 // Hoechstgroesse des gespeicherten Zeichenblatt-Inhalts (Objekte samt eingesetzter Fotos)
 const MAX_SCENE_CHARS = 20 * 1024 * 1024;
 // Kennung dieser Anwendung in der Datenbank: eine fremde Datenbankdatei
@@ -102,12 +103,14 @@ CREATE TABLE IF NOT EXISTS trip_categories (
 );
 CREATE INDEX IF NOT EXISTS idx_trip_categories_trip ON trip_categories(trip_id, position);
 
--- Stationen der Reise (Ort + Datum/Notiz), Reihenfolge ueber position.
+-- Stationen der Reise (Ort, von - bis, Notiz), Reihenfolge ueber position.
 CREATE TABLE IF NOT EXISTS stations (
   id       TEXT PRIMARY KEY,
   trip_id  TEXT NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
   name     TEXT NOT NULL,
   note     TEXT NOT NULL DEFAULT '',
+  date_from TEXT NOT NULL DEFAULT '',  -- JJJJ-MM-TT oder leer
+  date_to   TEXT NOT NULL DEFAULT '',
   report   TEXT NOT NULL DEFAULT '',   -- Reisebericht / Notizen der Station
   position INTEGER NOT NULL
 );
@@ -174,6 +177,12 @@ function open(file, options = {}) {
   // Schema 5: Bericht je Station
   const stationCols = db.prepare("PRAGMA table_info(stations)").all().map((c) => c.name);
   if (!stationCols.includes("report")) db.exec("ALTER TABLE stations ADD COLUMN report TEXT NOT NULL DEFAULT ''");
+  // Schema 7: Zeitraum je Station - ein Datum, das bisher in der Notiz stand, wird Von/Bis
+  if (!stationCols.includes("date_from")) {
+    db.exec("ALTER TABLE stations ADD COLUMN date_from TEXT NOT NULL DEFAULT ''");
+    db.exec("ALTER TABLE stations ADD COLUMN date_to TEXT NOT NULL DEFAULT ''");
+    migrateStationDates();
+  }
 
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
   if (!row) {
@@ -347,6 +356,41 @@ function text(value, field, { max = 10000, required = false } = {}) {
   return required ? trimmed : str;
 }
 
+/**
+ * Datum aus einer alten Stations-Notiz: "13.12.2026" oder "Mo., 13.12." (Jahr aus
+ * dem Reisebeginn). Nur wenn die Notiz nichts anderes enthaelt - sonst null.
+ */
+function dateFromNote(note, tripStart) {
+  const m = /^(?:[A-Za-zÄÖÜäöü]{2,3}\.?,?\s*)?(\d{1,2})\.(\d{1,2})\.(\d{4})?$/.exec(String(note || "").trim());
+  if (!m) return null;
+  const day = Number(m[1]), month = Number(m[2]);
+  let year = m[3] ? Number(m[3]) : Number(String(tripStart || "").slice(0, 4));
+  if (!year) return null;
+  const pad = (n) => String(n).padStart(2, "0");
+  let iso = `${year}-${pad(month)}-${pad(day)}`;
+  if (!m[3] && tripStart && iso < tripStart) iso = `${year + 1}-${pad(month)}-${pad(day)}`;   // ueber Neujahr
+  const d = new Date(iso + "T00:00:00Z");
+  return d.getUTCDate() === day && d.getUTCMonth() + 1 === month ? iso : null;
+}
+
+function migrateStationDates() {
+  const rows = db.prepare("SELECT s.id, s.note, t.start_date AS tripStart FROM stations s JOIN trips t ON t.id = s.trip_id").all();
+  const upd = db.prepare("UPDATE stations SET date_from = ?, date_to = ?, note = '' WHERE id = ?");
+  for (const r of rows) {
+    const iso = dateFromNote(r.note, r.tripStart);
+    if (iso) upd.run(iso, iso, r.id);
+  }
+}
+
+/** Zeitraum einer Station pruefen: beide JJJJ-MM-TT oder leer, Bis nicht vor Von. */
+function stationDates(input) {
+  const from = isoDate(input && input.dateFrom, "dateFrom");
+  let to = isoDate(input && input.dateTo, "dateTo");
+  if (from && !to) to = from;
+  if (from && to && to < from) throw new HttpError(400, "Bei einer Station liegt „bis“ vor „von“.");
+  return { dateFrom: from, dateTo: to };
+}
+
 /** Datum als JJJJ-MM-TT oder leer. */
 function isoDate(value, field) {
   const str = value == null ? "" : String(value).trim();
@@ -507,7 +551,7 @@ function getTrip(id) {
   if (!trip) return null;
 
   trip.stations = db.prepare(`
-    SELECT id, name, note, report FROM stations WHERE trip_id = ? ORDER BY position
+    SELECT id, name, note, date_from AS dateFrom, date_to AS dateTo, report FROM stations WHERE trip_id = ? ORDER BY position
   `).all(id);
 
   trip.categories = db.prepare(`
@@ -540,17 +584,18 @@ function writeStations(tripId, stations) {
     db.prepare("DELETE FROM stations WHERE trip_id = ?").run(tripId);
     existing.clear();
   }
-  const update = db.prepare("UPDATE stations SET name = ?, note = ?, report = ?, position = ? WHERE id = ? AND trip_id = ?");
-  const insert = db.prepare("INSERT INTO stations (id, trip_id, name, note, report, position) VALUES (?, ?, ?, ?, ?, ?)");
+  const update = db.prepare("UPDATE stations SET name = ?, note = ?, date_from = ?, date_to = ?, report = ?, position = ? WHERE id = ? AND trip_id = ?");
+  const insert = db.prepare("INSERT INTO stations (id, trip_id, name, note, date_from, date_to, report, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   stations.forEach((st, index) => {
     const name = text(st && st.name, "stations[].name", { max: 80 }).trim();
     const note = text(st && st.note, "stations[].note", { max: 60 }).trim();
     const report = text(st && st.report, "stations[].report", { max: 20000 });
+    const { dateFrom, dateTo } = stationDates(st);
     const id = st && st.id ? String(st.id) : null;
     if (id && existing.has(id)) {
-      update.run(name || "(ohne Namen)", note, report, index, id, tripId);
+      update.run(name || "(ohne Namen)", note, dateFrom, dateTo, report, index, id, tripId);
     } else if (name) {
-      insert.run(makeId(), tripId, name, note, report, index);   // leere neue Zeilen still verwerfen
+      insert.run(makeId(), tripId, name, note, dateFrom, dateTo, report, index);   // leere neue Zeilen still verwerfen
     }
   });
 }
@@ -570,13 +615,15 @@ function addStation(tripId, input) {
   const name = text(input && input.name, "name", { max: 80, required: true }).trim();
   if (!name) throw new HttpError(400, "Die Station braucht einen Ort.");
   const note = text(input && input.note, "note", { max: 60 }).trim();
+  const { dateFrom, dateTo } = stationDates(input);
   return transaction(() => {
     if (!db.prepare("SELECT 1 FROM trips WHERE id = ?").get(tripId)) throw new HttpError(404, `Reise "${tripId}" nicht gefunden.`);
     const position = db.prepare("SELECT COALESCE(MAX(position) + 1, 0) AS p FROM stations WHERE trip_id = ?").get(tripId).p;
     const id = makeId();
-    db.prepare("INSERT INTO stations (id, trip_id, name, note, report, position) VALUES (?, ?, ?, ?, '', ?)").run(id, tripId, name, note, position);
+    db.prepare("INSERT INTO stations (id, trip_id, name, note, date_from, date_to, report, position) VALUES (?, ?, ?, ?, ?, ?, '', ?)")
+      .run(id, tripId, name, note, dateFrom, dateTo, position);
     db.prepare("UPDATE trips SET updated_at = ? WHERE id = ?").run(nowIso(), tripId);
-    return { id, name, note, report: "" };
+    return { id, name, note, dateFrom, dateTo, report: "" };
   });
 }
 
