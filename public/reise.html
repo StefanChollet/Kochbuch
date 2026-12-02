@@ -36,6 +36,7 @@
           <div class="trip-hero-chips">
             <span class="hero-chip" id="heroCategory" hidden></span>
             <span class="hero-chip hero-phase" id="heroPhase" hidden></span>
+            <span class="hero-chip hero-published" id="heroPublished" hidden>🌍 freigegeben</span>
           </div>
           <h2 class="trip-hero-title" id="heroTitle">Neue Reise</h2>
           <p class="trip-hero-desc" id="heroDesc" hidden></p>
@@ -77,6 +78,13 @@
             <input type="date" id="tripEndDate">
           </label>
         </div>
+
+        <!-- Freigabe: jeder (auch ohne Anmeldung) sieht die Reise - auch vor Reisebeginn -->
+        <label class="publish-toggle">
+          <input type="checkbox" id="tripPublished">
+          <span><strong>🌍 Für alle freigegeben</strong>
+            <small>Auch ohne Anmeldung sichtbar – schon vor Reisebeginn. Laufende und vergangene Reisen sind ohnehin für alle sichtbar.</small></span>
+        </label>
 
         <!-- Reiseart: hoechstens ein Eintrag - Kacheln mit Ferien-Symbolen oder eigene Eingabe -->
         <h3 class="group-subtitle">Reiseart</h3>

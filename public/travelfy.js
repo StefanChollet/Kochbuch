@@ -157,7 +157,7 @@ function appendTripRow(trip){
       ${sub ? `<span class="trip-name-sub">${sub}</span>` : ""}
     </td>
     <td class="dest-cell col-dest">${escapeHtml(trip.destination || "–")}</td>
-    <td class="date-cell">${escapeHtml(formatRange(trip.startDate, trip.endDate) || "–")}${phaseChip(trip.phase)}</td>
+    <td class="date-cell">${escapeHtml(formatRange(trip.startDate, trip.endDate) || "–")}${phaseChip(trip.phase)}${trip.published ? `<span class="phase-chip phase-published" title="Für alle freigegeben – auch ohne Anmeldung sichtbar">🌍 freigegeben</span>` : ""}</td>
     <td class="owner-cell">${escapeHtml(trip.createdByName || "–")}</td>
     <td class="menu-cell">${tripActions(trip)}</td>
   `;

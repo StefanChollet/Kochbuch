@@ -910,6 +910,7 @@ textarea{ resize: vertical; }
 }
 .phase-chip.phase-running{ color:#1f6b3a; background:#e3f4e8; border-color:#b9dfc5; }
 .phase-chip.phase-future{ color:#7a5200; background:#fff3cd; border-color:#e0b84a; }
+.phase-chip.phase-published{ color:#1d4f7a; background:#e3eef8; border-color:#b6cde3; }
 
 /* ===== Anmeldung ===== */
 .auth-screen{
@@ -1083,6 +1084,12 @@ body{ padding-bottom: 2.4rem; }
 .hero-phase.phase-running{ background:#2e9e57; color:#fff; }
 .hero-phase.phase-future{ background: var(--primary); color:#2d2915; }
 .hero-phase.phase-past{ background: rgba(255,255,255,0.75); color:#4a4430; }
+.hero-published{ background:#2f6fa8; color:#fff; }
+/* Freigabe-Schalter im Allgemein-Block */
+.publish-toggle{ display:flex; align-items:flex-start; gap:.6rem; margin:.8rem 0 .2rem; padding:.6rem .75rem; border:1px solid var(--line); border-radius:10px; background: var(--surface); cursor:pointer; }
+.publish-toggle input{ width:1.15rem; height:1.15rem; margin-top:.15rem; flex:0 0 auto; accent-color:#2f6fa8; }
+.publish-toggle span{ display:flex; flex-direction:column; gap:.15rem; }
+.publish-toggle small{ font-size:.78rem; color: var(--ink-soft); }
 .trip-hero .trip-hero-title{
   margin:0; color:#fff; font-family: var(--font-display); font-weight:700;
   font-size: clamp(1.7rem, 4vw, 2.6rem); line-height:1.1;

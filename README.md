@@ -96,12 +96,18 @@ Schild „läuft“ / „vergangen“ / „geplant“.
 |---|---|---|---|
 | zukünftige, eigene | – | sehen, bearbeiten (Grün) | alles |
 | zukünftige, fremde | – | – | alles |
+| zukünftige, **freigegeben** | sehen | sehen (eigene auch bearbeiten) | alles |
 | laufende, eigene | – | sehen (Rot), bearbeiten (Grün) | alles |
 | laufende, fremde | sehen | sehen (nur Rot) | alles |
 | vergangene | sehen | sehen – auch eigene nicht mehr ändern | alles |
 | Reise erfassen | – | ja (gehört ihm) | ja |
 | Benutzer verwalten | – | – | ja |
 
+- **Freigabe:** Im Block „Allgemein“ (nur Grün) gibt es den Schalter **„🌍 Für alle
+  freigegeben“**. Eine freigegebene Reise sieht jeder – auch ohne Anmeldung und schon
+  vor Reisebeginn (Schild „🌍 freigegeben“ in Übersicht und Kopfbereich). Setzen darf
+  ihn, wer die Reise bearbeiten darf. Laufende und vergangene Reisen sind ohnehin für
+  alle sichtbar. Schema 8: `trips.published` (0/1, Standard 0).
 - **Mutation** richtet nur der Admin ein (Benutzerverwaltung; neue Benutzer haben
   immer diese Rolle). Eine Mutation kann eine Reise nicht so erfassen oder ändern,
   dass sie in der Vergangenheit liegt (nur der Admin).

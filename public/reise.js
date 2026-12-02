@@ -14,6 +14,7 @@ const tripDestinationInput = document.getElementById("tripDestination");
 const tripStartDateInput = document.getElementById("tripStartDate");
 const tripEndDateInput = document.getElementById("tripEndDate");
 const tripLongTextInput = document.getElementById("tripLongText");
+const tripPublishedInput = document.getElementById("tripPublished");
 const categoryList = document.getElementById("categoryList");
 const categoryEmptyState = document.getElementById("categoryEmptyState");
 const categoryNameInput = document.getElementById("categoryNameInput");
@@ -86,6 +87,7 @@ function renderHero(){
   heroEls.phase.textContent = { running: "● läuft gerade", past: "vergangen", future: "geplant" }[phase] || "";
   heroEls.phase.className = `hero-chip hero-phase phase-${phase}`;
   heroEls.phase.hidden = !phase;
+  document.getElementById("heroPublished").hidden = !tripPublishedInput.checked;
   const dest = tripDestinationInput.value.trim();
   heroEls.dest.textContent = dest ? `📍 ${dest}` : "";
   heroEls.dest.hidden = !dest;
@@ -106,6 +108,7 @@ function renderHero(){
 
 [tripNameInput, tripShortDescInput, tripDestinationInput, tripStartDateInput, tripEndDateInput]
   .forEach(input => input.addEventListener("input", renderHero));
+tripPublishedInput.addEventListener("change", () => { dirty = true; renderHero(); });
 
 /** Reiseart-Kacheln mit Ferien-Symbol - ein Klick waehlt sie (hoechstens eine). */
 function renderCategoryTiles(){
@@ -696,6 +699,7 @@ function tripPayload(){
     startDate: tripStartDateInput.value,
     endDate: tripEndDateInput.value,
     longText: tripLongTextInput.value,
+    published: tripPublishedInput.checked,
     categories: workingCategories.map(c => c.name),
     stations: workingStations.map(s => ({ id: s.id || undefined, name: s.name, note: s.note, dateFrom: s.dateFrom, dateTo: s.dateTo, report: s.report || "" })),
   };
@@ -1234,6 +1238,7 @@ function fillForm(trip, options){
     tripStartDateInput.value = trip.startDate || "";
     tripEndDateInput.value = trip.endDate || "";
     tripLongTextInput.value = trip.longText || "";
+    tripPublishedInput.checked = !!trip.published;
     workingCategories = (trip.categories || []).map(name => ({ key: makeId(), name }));
     workingStations = (trip.stations || []).map(fromServer);
     workingImages = (trip.images || []).map(i => ({ key: i.id, id: i.id, name: i.name, url: i.url, hasScene: !!i.hasScene,
