@@ -183,7 +183,7 @@ const CHROME_HTML = `
     </button>
     <!-- Ohne Anmeldung: Rolle "jeder" und Knopf zum Anmelden -->
     <div id="guestBar" class="user-bar" hidden>
-      <span class="role-badge role-jeder" title="Ohne Anmeldung: laufende und vergangene Reisen ansehen">jeder</span>
+      <span class="role-badge role-jeder" title="Ohne Anmeldung: freigegebene Reisen ansehen">jeder</span>
       <a id="loginLink" class="btn btn-secondary btn-small" href="login.html">Anmelden</a>
     </div>
     <div id="userBar" class="user-bar" hidden>
@@ -370,7 +370,7 @@ document.getElementById("themeToggle").addEventListener("click", () => {
 
 /* =========================================================================
    Benutzer und Rechte
-   - jeder (ohne Anmeldung): laufende und vergangene Reisen ansehen, immer Rot
+   - jeder (ohne Anmeldung): freigegebene Reisen ansehen, immer Rot
    - Mutation ("rw", vom Admin eingerichtet): eigene laufende/zukuenftige
      Reisen erfassen und aendern (Gruen); alles andere nur ansehen
    - admin (stefan, id 0): alles

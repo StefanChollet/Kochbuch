@@ -1134,16 +1134,47 @@ body{ padding-bottom: 2.4rem; }
 .station-index-wrap{ margin:.2rem 0 1rem; }
 .station-index-wrap[hidden]{ display:none; }
 .station-index{ list-style:none; margin:0 0 .6rem; padding:0; display:flex; flex-direction:column; gap:.35rem; }
-/* Ein Eintrag: Nr | Name | von | bis | Bilder | Knopf */
-.station-index-item{
-  display:grid; grid-template-columns: 2rem minmax(0, 1fr) 7.6rem 7.6rem 3.2rem auto; align-items:center; gap:.7rem;
+/* Ein Eintrag. Bearbeiten: Ziehgriff | Nr | Name | von | bis | Bilder | ☆ | ↑↓ | Öffnen
+   Ansehen: die ganze Zeile ist ein Knopf: Nr | Name | von | bis | Bilder | ★ | ▸ */
+.station-index-item, .station-index-row{
+  display:grid; align-items:center; gap:.7rem;
   padding:.5rem .6rem .5rem .75rem; border-radius:10px;
   border:1px solid var(--line); background: var(--surface); color: var(--ink);
-  transition: border-color .12s, box-shadow .12s;
+  transition: border-color .12s, box-shadow .12s, transform .12s;
 }
-.station-index-item:hover{ border-color: var(--accent); box-shadow: 0 3px 10px rgba(0,0,0,0.08); }
-.station-index-item.is-open{ border-color: var(--primary); box-shadow: inset 4px 0 0 var(--primary); }
-.station-index-item .station-pos{
+.station-index.is-editable .station-index-item{
+  grid-template-columns: 1rem 2rem minmax(0, 1fr) 3.2rem 2rem auto auto; gap:.55rem;
+}
+.station-index:not(.is-editable) .station-index-item{ display:block; padding:0; border:none; background:none; }
+.station-index-row{
+  width:100%; grid-template-columns: 2rem minmax(0, 1fr) 7.6rem 7.6rem 3.2rem 1.2rem 1rem;
+  font: inherit; text-align:left; cursor:pointer;
+}
+.station-index-row:hover, .station-index-row:focus-visible{ border-color: var(--accent); box-shadow: 0 3px 10px rgba(0,0,0,0.08); transform: translateX(2px); outline:none; }
+.station-index.is-editable .station-index-item:hover{ border-color: var(--accent); box-shadow: 0 3px 10px rgba(0,0,0,0.08); }
+.station-index-item.is-open, .station-index-item.is-open .station-index-row{ border-color: var(--primary); box-shadow: inset 4px 0 0 var(--primary); }
+.station-index-chevron{ color: var(--accent); font-weight:700; text-align:center; }
+.station-index-fav{ color:#d49b00; text-align:center; }
+.station-index-info{ grid-column: span 2; font-size:.82rem; color: var(--ink-soft); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.station-kind{ margin-right:.35rem; }
+/* Bearbeiten: Name oben, darunter von/bis bzw. Kurzinfo */
+.station-index-main{ display:flex; flex-direction:column; min-width:0; gap:.1rem; }
+.station-index-sub{ display:flex; flex-wrap:wrap; gap:.1rem 1rem; }
+.station-index-sub .station-index-info{ grid-column:auto; }
+.station-index-sub .station-index-date{ font-size:.82rem; }
+.station-add-row select{ width:auto; }
+.station-drag{ cursor:grab; color: var(--ink-soft); user-select:none; font-size:1.1rem; line-height:1; }
+.station-index-item[draggable="true"].is-dragging{ opacity:.4; }
+.station-index-item.is-drop-before{ box-shadow: 0 -3px 0 var(--accent); }
+.station-index-item.is-drop-after{ box-shadow: 0 3px 0 var(--accent); }
+.station-fav-btn{ border:none; background:none; font-size:1.25rem; line-height:1; cursor:pointer; color: var(--ink-soft); padding:.1rem; }
+.station-fav-btn.is-on{ color:#d49b00; }
+.station-fav-btn:hover{ color:#d49b00; }
+.station-moves{ display:inline-flex; gap:.15rem; }
+.station-moves .btn-icon{ width:1.9rem; height:1.9rem; }
+.station-fav-badge{ flex:0 0 auto; padding:.15rem .55rem; border-radius:999px; background:#fff3cd; color:#7a5200; font-size:.75rem; font-weight:700; }
+.station-head .station-kind{ font-size:1.2rem; margin:0; }
+.station-index-row .station-pos, .station-index-item .station-pos{
   width:2rem; height:2rem; display:inline-flex; align-items:center; justify-content:center;
   border-radius:50%; background: var(--primary); color: var(--accent-contrast); font-weight:700; font-size:.88rem;
 }
@@ -1154,8 +1185,74 @@ body{ padding-bottom: 2.4rem; }
 .station-open-btn{ white-space:nowrap; min-width:6.6rem; }
 .station-index > .empty-state{ padding:.4rem 0; }
 
-/* Neue Station: Name, von, bis */
+/* Neuer Eintrag: Typ, Name, (von, bis) */
 .station-add-row{ align-items:center; flex-wrap:wrap; }
+.station-add-row select{ flex:0 0 auto; padding:.45rem .5rem; border:1px solid var(--line); border-radius:8px; background: var(--surface); color: var(--ink); font: inherit; }
+.station-add-date[hidden]{ display:none; }
+
+/* Reiseuebersicht (automatisch) */
+.overview-summary{ display:flex; flex-direction:column; gap:.5rem; padding:.8rem .9rem; border-radius:10px; background: var(--surface-alt, rgba(245,197,24,0.08)); border:1px dashed var(--line); }
+.overview-title{ margin:0; font-family: var(--font-display); font-size:1.25rem; font-weight:700; }
+.overview-desc{ margin:0; color: var(--ink-soft); }
+.overview-facts{ list-style:none; margin:0; padding:0; display:flex; flex-wrap:wrap; gap:.35rem .9rem; font-size:.88rem; }
+.overview-entries{ list-style:none; margin:.2rem 0 0; padding:0; display:flex; flex-direction:column; gap:.25rem; }
+.overview-entry{ width:100%; display:grid; grid-template-columns: 1.6rem minmax(0,1fr) auto 3rem; gap:.5rem; align-items:center;
+  padding:.35rem .5rem; border:1px solid transparent; border-radius:8px; background:none; color: var(--ink); font: inherit; text-align:left; cursor:pointer; }
+.overview-entry:hover, .overview-entry:focus-visible{ border-color: var(--accent); background: var(--surface); outline:none; }
+.overview-entry-name{ font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.overview-entry-date, .overview-entry-count{ font-size:.8rem; color: var(--ink-soft); white-space:nowrap; text-align:right; }
+
+/* Karte (karte.js) */
+.karte{ display:flex; flex-direction:column; gap:.5rem; }
+.karte [hidden]{ display:none !important; }
+.karte-search{ position:relative; display:flex; gap:.4rem; }
+.karte-search-input{ flex:1 1 auto; min-width:0; }
+.karte-results{ position:absolute; z-index:20; top:100%; left:0; right:0; margin:.2rem 0 0; padding:.25rem; list-style:none;
+  background: var(--surface); border:1px solid var(--line); border-radius:8px; box-shadow: 0 8px 24px rgba(0,0,0,0.18); max-height:16rem; overflow:auto; }
+.karte-results button{ width:100%; text-align:left; padding:.4rem .5rem; border:none; background:none; color: var(--ink); font: inherit; font-size:.85rem; cursor:pointer; border-radius:6px; }
+.karte-results button:hover, .karte-results button:focus-visible{ background: rgba(245,197,24,0.18); outline:none; }
+.karte-results-info{ padding:.4rem .5rem; font-size:.85rem; color: var(--ink-soft); }
+.karte-map{ position:relative; height:380px; overflow:hidden; border-radius:10px; border:1px solid var(--line); background:#dfe7ea; cursor:grab; touch-action:none; user-select:none; }
+.karte-map.is-panning{ cursor:grabbing; }
+.karte-map:focus-visible{ outline: 3px solid var(--primary); outline-offset:2px; }
+.karte-tiles img{ position:absolute; left:0; top:0; width:256px; height:256px; max-width:none; pointer-events:none; }
+.karte-overlay{ position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+.karte-line-casing{ fill:none; stroke:#fff; stroke-width:7; stroke-linejoin:round; stroke-linecap:round; opacity:.85; }
+.karte-line{ fill:none; stroke:#c0392b; stroke-width:4; stroke-linejoin:round; stroke-linecap:round; stroke-dasharray: 10 6; }
+.karte-pins{ position:absolute; inset:0; pointer-events:none; }
+.karte-pin{ position:absolute; left:0; top:0; }
+.karte-pin-dot{ position:absolute; left:-13px; top:-13px; width:26px; height:26px; border-radius:50%; display:flex; align-items:center; justify-content:center;
+  background:#c0392b; color:#fff; font-size:.78rem; font-weight:700; border:2px solid #fff; box-shadow: 0 2px 6px rgba(0,0,0,0.35); }
+.karte-pin-label{ position:absolute; left:16px; top:-11px; white-space:nowrap; padding:.1rem .45rem; border-radius:6px; background: rgba(255,255,255,0.92); color:#2d2915; font-size:.75rem; font-weight:600; box-shadow: 0 1px 4px rgba(0,0,0,0.2); }
+.karte-zoom{ position:absolute; top:.5rem; right:.5rem; display:flex; flex-direction:column; gap:.25rem; }
+.karte-zoom button{ width:2rem; height:2rem; border:1px solid #bbb; border-radius:6px; background:#fff; color:#333; font-size:1.1rem; line-height:1; cursor:pointer; box-shadow: 0 1px 4px rgba(0,0,0,0.2); }
+.karte-zoom button:hover{ background:#f5f5f5; }
+.karte-hint{ position:absolute; left:.5rem; top:.5rem; padding:.2rem .5rem; border-radius:6px; background: rgba(255,255,255,0.88); color:#333; font-size:.75rem; pointer-events:none; }
+.karte-attrib{ position:absolute; right:0; bottom:0; padding:.1rem .4rem; background: rgba(255,255,255,0.85); color:#333; font-size:.68rem; border-top-left-radius:6px; }
+.karte-attrib a{ color:#1d4f7a; }
+.karte-places{ display:flex; flex-direction:column; gap:.4rem; }
+.karte-route{ display:inline-flex; align-items:center; gap:.4rem; font-size:.85rem; }
+.karte-list{ list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:.3rem; }
+.karte-list li{ display:flex; align-items:center; gap:.4rem; }
+.karte-list-nr{ flex:0 0 1.6rem; height:1.6rem; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; background:#c0392b; color:#fff; font-size:.75rem; font-weight:700; }
+.karte-list-name{ flex:1 1 auto; min-width:0; }
+.karte-list-go{ display:flex; align-items:center; gap:.5rem; width:100%; padding:.25rem .4rem; border:1px solid transparent; border-radius:8px; background:none; color: var(--ink); font: inherit; text-align:left; cursor:pointer; }
+.karte-list-go:hover, .karte-list-go:focus-visible{ border-color: var(--accent); outline:none; }
+.karte-list-empty{ font-size:.85rem; color: var(--ink-soft); }
+
+/* Bilder-Ordner */
+.image-area > .image-list:first-child:empty{ display:none; }
+.image-folder{ margin-top:.7rem; border:1px solid var(--line); border-radius:10px; background: var(--surface); padding:.35rem .6rem .6rem; }
+.image-folder.is-closed{ padding-bottom:.35rem; }
+.image-folder-head{ display:flex; align-items:center; gap:.4rem; }
+.image-folder-toggle{ flex:1 1 auto; display:flex; align-items:center; gap:.45rem; padding:.3rem .2rem; border:none; background:none; color: var(--ink); font: inherit; font-weight:700; text-align:left; cursor:pointer; }
+.image-folder-count{ font-weight:600; font-size:.75rem; padding:.05rem .45rem; border-radius:999px; background: var(--line); color: var(--ink-soft); }
+.image-folder-tools{ display:inline-flex; gap:.2rem; align-items:center; }
+.image-folder-tools label{ cursor:pointer; }
+.image-folder .image-list{ margin-top:.4rem; min-height:2.4rem; border-radius:6px; }
+.image-folder.is-closed .image-folder-head{ cursor:pointer; }
+.general-image-tools{ display:flex; align-items:center; gap:.6rem; flex-wrap:wrap; }
+.general-image-tools .upload-label{ margin:0; }
 .station-add-date{ display:inline-flex; align-items:center; gap:.35rem; font-size:.8rem; color: var(--ink-soft); }
 .station-add-row .station-add-date input{ flex:0 0 auto; min-width:0; width:auto; }
 
@@ -1189,13 +1286,20 @@ body{ padding-bottom: 2.4rem; }
 @media (max-width: 640px){
   .trip-hero{ min-height: 240px; }
   .trip-hero-body{ padding: 1rem 1.1rem 1.1rem; }
-  /* Schmal: Name ueber die ganze Breite, darunter von / bis, Knopf rechts */
-  .station-index-item{ grid-template-columns: 2rem minmax(0, 1fr) auto; row-gap:.25rem; }
-  .station-index-item .station-pos{ grid-row: span 2; }
-  .station-index-name{ grid-column: 2 / 4; }
-  .station-index-date{ grid-column: 2; font-size:.82rem; }
-  .station-index-date + .station-index-date{ grid-row: 3; }
-  .station-index-count{ grid-column: 3; grid-row: 2; }
-  .station-open-btn{ grid-column: 3; grid-row: 3; min-width:0; }
+  /* Schmal: Zeile umbrechen - Name oben, darunter Daten und Knoepfe */
+  .station-index-row{ display:flex; flex-wrap:wrap; row-gap:.3rem; column-gap:.5rem; }
+  .station-index-row .station-index-name{ flex:1 1 calc(100% - 4.5rem); }
+  .station-index-date, .station-index-info{ font-size:.8rem; }
+  .station-index-row .station-index-date:first-of-type, .station-index-row .station-index-info{ margin-left:2.5rem; }
+  .station-index-row .station-index-count{ margin-left:auto; }
+  /* Bearbeiten: oben Nr + Name/Daten, darunter ↑↓ · ☆ · Öffnen */
+  .station-index.is-editable .station-index-item{ grid-template-columns: 2rem minmax(0, 1fr) auto auto; row-gap:.4rem; }
+  .station-index.is-editable .station-drag, .station-index.is-editable .station-index-count{ display:none; }
+  .station-index.is-editable .station-index-main{ grid-column: 2 / 5; }
+  .station-index.is-editable .station-moves{ grid-row:2; grid-column:2; justify-self:start; }
+  .station-index.is-editable .station-fav-btn{ grid-row:2; grid-column:3; }
+  .station-index.is-editable .station-open-btn{ grid-row:2; grid-column:4; }
+  .station-open-btn{ min-width:0; }
+  .karte-map{ height:300px; }
   .station-dates{ margin-left:0; }
 }

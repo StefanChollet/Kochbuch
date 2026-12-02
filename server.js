@@ -106,7 +106,8 @@ const MIME = {
 
 // Gilt fuer jede Antwort. Kern der Abschottung gegen andere Anwendungen:
 //  - frame-ancestors/X-Frame-Options: Travelfy laesst sich nirgends einbetten
-//  - form-action/connect-src 'self': Travelfy schickt nichts an fremde Server
+//  - form-action/connect-src 'self': Travelfy schickt nichts an fremde Server -
+//    ausser der Ortssuche der Karte (nominatim.openstreetmap.org, nur der Suchbegriff)
 //  - Referrer-Policy same-origin: verlaesst man Travelfy, erfaehrt das Ziel
 //    nicht, woher man kommt
 //  - COOP same-origin: kein Fenster einer anderen App behaelt einen Griff
@@ -118,8 +119,8 @@ const SECURITY_HEADERS = {
     "script-src 'self'",
     "style-src 'self' https://fonts.googleapis.com",
     "font-src https://fonts.gstatic.com",
-    "img-src 'self' data: blob:",
-    "connect-src 'self'",
+    "img-src 'self' data: blob: https://tile.openstreetmap.org",   // Karten-Kacheln
+    "connect-src 'self' https://nominatim.openstreetmap.org",       // Ortssuche der Karte
     "manifest-src 'self'",
     "worker-src 'self'",
     "frame-src 'none'",

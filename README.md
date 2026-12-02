@@ -155,44 +155,54 @@ Ferien-Symbol) und dem Zeitraum („läuft gerade“ / „geplant“ / „vergan
 - Wer nur ansieht, sieht den Kopfbereich ohne Felder; leere Berichte sind dann
   ausgeblendet.
 
-## Stationen
+## Stationen: Einträge mit Typen
 
 Reihenfolge der Detailseite: Kopfbereich (allgemeine Angaben) → **Stationen** →
-Reisebericht → Allgemeine Bilder.
+Allgemeine Bilder. Einen eigenen Reisebericht-Block gibt es nicht mehr.
 
-Der Block Stationen ist eine **Liste**: je Station ein Eintrag mit Nummer, **Name,
-von, bis**, Anzahl Bilder und am Ende dem Knopf **„Öffnen ▸“**. Erst der Klick
-darauf zeigt den Block dieser Station – immer nur einer ist offen; der Knopf wird
-dann zu „Schliessen ✕“, ebenso schliesst **↑ Zu den Stationen** im Block und führt
-zurück zur Liste (für die nächste Dia-Show). Neue Stationen: Name, von, bis →
-„Hinzufügen“ (der Block der neuen Station öffnet sich gleich; „bis“ übernimmt
-„von“, wenn leer). **„🗓 Für jeden Tag eine Station anlegen“** erzeugt von Ankunft
-bis Abflug „Tag 1“, „Tag 2“ … mit von = bis = dieser Tag (Tage, die schon eine
-Station abdeckt, werden übersprungen, höchstens 60). „bis“ vor „von“ wird abgelehnt.
-Schema 7 (`stations.date_from`, `date_to`): ein Datum, das bisher allein in der
-Notiz stand („13.12.2026“ oder „Mo., 13.12.“), wird beim ersten Start zu von/bis.
+Der Block Stationen ist eine **Liste von Einträgen** mit Typ:
 
-Der Block einer Station: Name, von, bis, Notiz,
-**eigener Reisebericht / Notizen**, **eigene Bilder** (📷 Bilder hochladen,
-🎨 Zeichnen, ✎ Bearbeiten, ↺ Original, Menü, Ziehen) und **▶ Dia-Show** (Titelfolie
-mit Nummer, Name und von – bis, dann die Bilder der Station). Am Ende des Blocks:
-**▶ Dia-Show aller Stationen** – Station für Station, jede mit ihrer Titelfolie.
+| Typ | Inhalt |
+|---|---|
+| 📍 Station | Name, von, bis, Notiz, Bericht, Bilder |
+| 🧭 Reiseübersicht | **automatisch**: Titel, Ziel, Zeitraum, Dauer, Reiseart, Anzahl Bilder und alle anderen Einträge (anklickbar); dazu eigener Text und Bilder |
+| 📝 Reisebericht | Name, optional von/bis, langer Text, Bilder |
+| 🗺 Karte | OpenStreetMap-Karte mit nummerierten Orten, optional als Route verbunden; Notizen, Bilder |
 
-- **Anlegen** (*Hinzufügen*) und **Entfernen** (✕, mit Rückfrage) gelten sofort;
-  die Bilder einer entfernten Station werden zu allgemeinen Bildern (nichts geht
-  verloren). Ort, Notiz und Bericht werden mit *Speichern* gesichert.
-- Bei einer neuen, noch nicht gespeicherten Reise legt das erste Bild die Reise
-  samt Stationen an (sofern sie einen Namen hat).
-- **Allgemeine Bilder** (ohne Station) stehen im eigenen Block. Zuordnen über das
-  Menü ⋯ („→ Station …“ / „→ Allgemeine Bilder“) oder per **Ziehen** von einer
-  Liste in die andere – beides sofort gespeichert.
-- Sortieren und Anordnen gelten innerhalb der jeweiligen Liste.
-- Die Dia-Show unten links (*Dia-Show erstellen*) zeigt alle Bilder: erst die
-  allgemeinen, dann Station für Station.
-- Datenbank (Schema 5): `stations.report`, `images.station_id` (NULL = allgemein);
-  Stationen behalten beim Speichern ihre Kennung.
-  API: `POST /api/trips/:id/stations`, `DELETE /api/stations/:id`,
-  `PUT /api/images/:id/station` (`{ stationId }`).
+- **Ansehen:** die ganze Zeile ist ein Link – Klick öffnet den Block (nochmals Klick
+  schliesst). Immer nur ein Block ist offen; **↑ Zur Liste** führt zurück.
+- **Bearbeiten (Grün):** Ziehen am Griff ⠿ oder **↑/↓** ordnet neu (sofort
+  gespeichert, `PUT /api/trips/:id/station-order`), **☆/★** markiert den **Favoriten**
+  (sofort, `PUT /api/trips/:id/favorite`) – er ist beim Öffnen der Reise gleich offen.
+  Knopf „Öffnen ▸“ je Zeile.
+- **Neuer Eintrag:** Typ wählen, Name (bei Übersicht/Bericht/Karte optional), bei
+  Station/Bericht von/bis → „Hinzufügen“ (sofort angelegt, Block öffnet sich).
+  **„🗓 Für jeden Tag eine Station anlegen“** erzeugt fehlende Tage als Stationen.
+- **Karte** (`public/karte.js`, ohne fremde Bibliothek): ziehen verschiebt, Mausrad,
+  Doppelklick oder +/− zoomt, ⤢ zeigt alle Orte. Beim Bearbeiten setzt ein Klick in
+  die Karte einen Ort; die **Ortssuche** fragt nominatim.openstreetmap.org (nur der
+  Suchbegriff wird gesendet). Orte benennen, mit ↑/↓ ordnen, ✕ entfernen; „Orte als
+  Route verbinden“. Kacheln von tile.openstreetmap.org (Quellenangabe unten rechts).
+  Die CSP erlaubt genau diese zwei Adressen. Gespeichert mit *Speichern* als JSON in
+  `stations.map_data` (`{places:[{name,lat,lng}], route, view}`).
+- **Bilder-Ordner** gibt es in jedem Eintrag und bei den allgemeinen Bildern
+  (**📁 Ordner**). Ein Ordner ist auf-/zuklappbar und hat ▶ Dia-Show, 📷＋ (direkt
+  hineinladen), ✎ Umbenennen, ✕ Entfernen (Bilder bleiben, ohne Ordner). Bilder per
+  **Ziehen** oder Menü ⋯ („📁 …“ / „→ ohne Ordner“ / „→ anderer Eintrag“) verschieben
+  – alles sofort gespeichert. Leere Ordner sieht nur, wer bearbeitet.
+- **Dia-Shows** laufen Ordner für Ordner: je Eintrag (Titelfolie mit Typ, Name,
+  von – bis), **▶ Dia-Show aller Einträge** und unten *Dia-Show erstellen* (alles).
+- Entfernen eines Eintrags (✕, mit Rückfrage, sofort): seine Bilder werden
+  allgemeine Bilder, seine Ordner entfallen. Name, Daten, Texte und Karten werden
+  mit *Speichern* gesichert.
+- Datenbank Schema 10: `stations.kind` (station/overview/report/map),
+  `stations.map_data`, `trips.favorite_station_id`, Tabelle `image_folders`
+  (`station_id` NULL = allgemein), `images.folder_id`. Beim ersten Start wird der
+  bisherige Reisebericht einer Reise (`trips.long_text`) ein Eintrag „Reisebericht“.
+  API: `POST /api/trips/:id/folders` (`{stationId, name}`), `PUT|DELETE /api/folders/:id`,
+  `PUT /api/images/:id/station` (`{ stationId, folderId }`).
+- Schema 7 (`stations.date_from`, `date_to`): ein Datum, das früher allein in der
+  Notiz stand, wurde zu von/bis.
 
 ## Bilder sofort speichern
 

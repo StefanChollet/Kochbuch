@@ -26,7 +26,7 @@ const SHELL = [
   "reise.js",
   "zeichnen.js",
   "diashow.js",
-  "ferien.js",
+  "ferien.js", "karte.js",
   "login.js",
   "manifest.webmanifest",
   "icons/favicon.svg",

@@ -105,7 +105,7 @@
         <p id="categoryEmptyState" class="empty-state empty-state-small" hidden>Noch keine Reiseart erfasst.</p>
       </fieldset>
 
-      <!-- Stationen: Liste (Name, von, bis) - der Knopf am Ende eines Eintrags oeffnet den Block der Station -->
+      <!-- Eintraege: Stationen, Reiseuebersicht, Reisebericht, Karten - Ansehen: Zeile oeffnet den Block; Bearbeiten: ordnen, Favorit -->
       <fieldset class="field-group" id="stationsBlock">
         <legend>Stationen</legend>
         <nav class="station-index-wrap" id="stationIndexWrap" aria-label="Liste der Stationen">
@@ -113,31 +113,34 @@
           <button type="button" id="daysToStationsBtn" class="btn btn-secondary btn-small write-only" hidden title="Von Ankunft bis Abflug für jeden Tag eine Station anlegen">🗓 Für jeden Tag eine Station anlegen</button>
         </nav>
         <div class="add-row station-add-row">
-          <input type="text" id="stationNameInput" placeholder="Name der Station" maxlength="80" aria-label="Name der neuen Station">
-          <label class="station-add-date"><span>von</span><input type="date" id="stationFromInput" aria-label="Neue Station von"></label>
-          <label class="station-add-date"><span>bis</span><input type="date" id="stationToInput" aria-label="Neue Station bis"></label>
+          <select id="stationKindInput" aria-label="Typ des neuen Eintrags">
+            <option value="station">📍 Station</option>
+            <option value="overview">🧭 Reiseübersicht</option>
+            <option value="report">📝 Reisebericht</option>
+            <option value="map">🗺 Karte</option>
+          </select>
+          <input type="text" id="stationNameInput" placeholder="Name" maxlength="80" aria-label="Name des neuen Eintrags">
+          <label class="station-add-date"><span>von</span><input type="date" id="stationFromInput" aria-label="Neuer Eintrag von"></label>
+          <label class="station-add-date"><span>bis</span><input type="date" id="stationToInput" aria-label="Neuer Eintrag bis"></label>
           <button type="button" id="addStationBtn" class="btn btn-secondary btn-small">Hinzufügen</button>
         </div>
         <!-- Block der geoeffneten Station (immer nur einer sichtbar) -->
         <ul id="stationList" class="station-list"></ul>
         <!-- Am Schluss: alle Stationen nacheinander, jede mit Titelfolie -->
         <div class="station-slides-all">
-          <button type="button" id="allStationsSlideBtn" class="btn btn-secondary" hidden title="Alle Stationen nacheinander als Dia-Show – jede beginnt mit einer Titelfolie">▶ Dia-Show aller Stationen</button>
+          <button type="button" id="allStationsSlideBtn" class="btn btn-secondary" hidden title="Alle Einträge nacheinander als Dia-Show – jeder beginnt mit einer Titelfolie">▶ Dia-Show aller Einträge</button>
         </div>
-      </fieldset>
-
-      <!-- Reisebericht: gleicher Block-Rahmen wie Reiseart und Stationen -->
-      <fieldset class="field-group">
-        <legend id="tripLongTextLegend">Reisebericht / Notizen</legend>
-        <textarea id="tripLongText" class="group-textarea" rows="7" aria-labelledby="tripLongTextLegend" placeholder="Unterkünfte, Erlebnisse, Tipps …"></textarea>
       </fieldset>
 
       <fieldset class="field-group">
         <legend>Allgemeine Bilder</legend>
-        <p class="group-hint">Bilder ohne Station – über das Menü ⋯ oder per Ziehen einer Station zuordnen.</p>
-        <label class="upload-label" for="imageInput">Bild(er) hochladen</label>
+        <p class="group-hint">Bilder ohne Eintrag – über das Menü ⋯ oder per Ziehen einem Eintrag oder Ordner zuordnen.</p>
+        <div class="general-image-tools">
+          <label class="upload-label" for="imageInput">Bild(er) hochladen</label>
+          <button type="button" class="btn btn-secondary btn-small write-only" data-action="new-folder" data-station="" title="Ordner für die allgemeinen Bilder anlegen">📁 Ordner</button>
+        </div>
         <input type="file" id="imageInput" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" multiple>
-        <div id="imageList" class="image-list"></div>
+        <div id="imageList" class="image-area" data-station=""></div>
       </fieldset>
 
       <div class="form-actions">
@@ -380,6 +383,7 @@
 <script src="ferien.js"></script>
 <script src="zeichnen.js"></script>
 <script src="diashow.js"></script>
+<script src="karte.js"></script>
 <script src="reise.js"></script>
 <script src="version.js"></script>
 <script src="version-anzeige.js"></script>

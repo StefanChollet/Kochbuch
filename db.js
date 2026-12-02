@@ -28,7 +28,10 @@ const path = require("node:path");
 // 7: Stationen mit Zeitraum (stations.date_from/date_to); ein Datum in der Notiz wird uebernommen
 // 8: Freigabe einer Reise (trips.published) - freigegebene Reisen sieht jeder, auch zukuenftige
 // 9: Freigabedatum (trips.publish_from) - ohne Freigabe sehen nur Besitzer und Admin eine Reise
-const SCHEMA_VERSION = 9;
+// 10: Eintraege mit Typ (stations.kind: station/overview/report/map, stations.map_data), Favorit
+//     (trips.favorite_station_id), Bilder-Ordner (image_folders, images.folder_id); der Reisebericht
+//     der Reise (trips.long_text) wird ein Eintrag vom Typ "report"
+const SCHEMA_VERSION = 10;
 // Hoechstgroesse des gespeicherten Zeichenblatt-Inhalts (Objekte samt eingesetzter Fotos)
 const MAX_SCENE_CHARS = 20 * 1024 * 1024;
 // Kennung dieser Anwendung in der Datenbank: eine fremde Datenbankdatei
@@ -93,6 +96,7 @@ CREATE TABLE IF NOT EXISTS trips (
   cover_image_id TEXT,      -- Titelbild (Bild dieser Reise; NULL = erstes Bild bzw. Illustration)
   published   INTEGER NOT NULL DEFAULT 0,  -- 1 = freigegeben: auch andere sehen die Reise
   publish_from TEXT NOT NULL DEFAULT '',   -- Freigabe erst ab diesem Tag (JJJJ-MM-TT; leer = sofort)
+  favorite_station_id TEXT,  -- Favorit: dieser Eintrag ist beim Oeffnen der Reise gleich offen
   created_by  INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL
@@ -115,6 +119,8 @@ CREATE TABLE IF NOT EXISTS stations (
   note     TEXT NOT NULL DEFAULT '',
   date_from TEXT NOT NULL DEFAULT '',  -- JJJJ-MM-TT oder leer
   date_to   TEXT NOT NULL DEFAULT '',
+  kind     TEXT NOT NULL DEFAULT 'station',  -- station | overview | report | map
+  map_data TEXT NOT NULL DEFAULT '',         -- Karte: JSON {places:[{name,lat,lng}], route, view}
   report   TEXT NOT NULL DEFAULT '',   -- Reisebericht / Notizen der Station
   position INTEGER NOT NULL
 );
@@ -133,8 +139,19 @@ CREATE TABLE IF NOT EXISTS images (
   original_file TEXT,       -- bearbeitetes Foto: Datei des Originalfotos (NULL = keins)
   original_mime TEXT,
   original_name TEXT,
-  station_id TEXT           -- Station der Reise (NULL = allgemeines Bild ohne Station)
+  station_id TEXT,          -- Eintrag der Reise (NULL = allgemeines Bild)
+  folder_id TEXT            -- Ordner innerhalb des Eintrags bzw. der allgemeinen Bilder (NULL = ohne Ordner)
 );
+
+-- Bilder-Ordner: je Eintrag (station_id) oder bei den allgemeinen Bildern (NULL)
+CREATE TABLE IF NOT EXISTS image_folders (
+  id         TEXT PRIMARY KEY,
+  trip_id    TEXT NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+  station_id TEXT,
+  name       TEXT NOT NULL,
+  position   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_image_folders_trip ON image_folders(trip_id, position);
 CREATE INDEX IF NOT EXISTS idx_images_trip ON images(trip_id, position);
 `;
 
@@ -182,6 +199,10 @@ function open(file, options = {}) {
   if (!tripCols.includes("published")) db.exec("ALTER TABLE trips ADD COLUMN published INTEGER NOT NULL DEFAULT 0");
   // Schema 9: Freigabedatum
   if (!tripCols.includes("publish_from")) db.exec("ALTER TABLE trips ADD COLUMN publish_from TEXT NOT NULL DEFAULT ''");
+  // Schema 10: Favorit
+  if (!tripCols.includes("favorite_station_id")) db.exec("ALTER TABLE trips ADD COLUMN favorite_station_id TEXT");
+  const imgCols10 = db.prepare("PRAGMA table_info(images)").all().map((c) => c.name);
+  if (!imgCols10.includes("folder_id")) db.exec("ALTER TABLE images ADD COLUMN folder_id TEXT");
   // Schema 5: Bericht je Station
   const stationCols = db.prepare("PRAGMA table_info(stations)").all().map((c) => c.name);
   if (!stationCols.includes("report")) db.exec("ALTER TABLE stations ADD COLUMN report TEXT NOT NULL DEFAULT ''");
@@ -190,6 +211,12 @@ function open(file, options = {}) {
     db.exec("ALTER TABLE stations ADD COLUMN date_from TEXT NOT NULL DEFAULT ''");
     db.exec("ALTER TABLE stations ADD COLUMN date_to TEXT NOT NULL DEFAULT ''");
     migrateStationDates();
+  }
+  // Schema 10: Eintragstypen; der bisherige Reisebericht der Reise wird ein Eintrag
+  if (!db.prepare("PRAGMA table_info(stations)").all().some((c) => c.name === "kind")) {
+    db.exec("ALTER TABLE stations ADD COLUMN kind TEXT NOT NULL DEFAULT 'station'");
+    db.exec("ALTER TABLE stations ADD COLUMN map_data TEXT NOT NULL DEFAULT ''");
+    migrateLongTextToReport();
   }
 
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
@@ -381,6 +408,45 @@ function dateFromNote(note, tripStart) {
   return d.getUTCDate() === day && d.getUTCMonth() + 1 === month ? iso : null;
 }
 
+function migrateLongTextToReport() {
+  const trips = db.prepare("SELECT id, long_text AS longText FROM trips WHERE TRIM(long_text) <> ''").all();
+  for (const t of trips) {
+    const position = db.prepare("SELECT COALESCE(MAX(position) + 1, 0) AS p FROM stations WHERE trip_id = ?").get(t.id).p;
+    db.prepare("INSERT INTO stations (id, trip_id, name, note, report, position, kind) VALUES (?, ?, 'Reisebericht', '', ?, ?, 'report')")
+      .run(makeId(), t.id, t.longText, position);
+    db.prepare("UPDATE trips SET long_text = '' WHERE id = ?").run(t.id);
+  }
+}
+
+/* ---- Eintraege: Typ und Karte ---- */
+const ENTRY_KINDS = ["station", "overview", "report", "map"];
+function entryKind(value) {
+  const k = value == null || value === "" ? "station" : String(value);
+  if (!ENTRY_KINDS.includes(k)) throw new HttpError(400, `Unbekannter Eintragstyp "${k}".`);
+  return k;
+}
+
+/** Karte pruefen und als JSON-Text speichern: Orte (Name, Breite, Laenge), Route ja/nein, Ausschnitt. */
+function normalizeMap(value) {
+  if (value == null || value === "") return "";
+  let m = value;
+  if (typeof m === "string") { try { m = JSON.parse(m); } catch { throw new HttpError(400, "Kartendaten sind ungültig."); } }
+  if (!m || typeof m !== "object") throw new HttpError(400, "Kartendaten sind ungültig.");
+  const num = (v, min, max) => { const n = Number(v); return Number.isFinite(n) && n >= min && n <= max ? Math.round(n * 1e6) / 1e6 : null; };
+  const places = (Array.isArray(m.places) ? m.places : []).slice(0, 300).map((p) => ({
+    name: String((p && p.name) || "").slice(0, 80),
+    lat: num(p && p.lat, -90, 90),
+    lng: num(p && p.lng, -180, 180),
+  })).filter((p) => p.lat !== null && p.lng !== null);
+  const out = { places, route: m.route !== false };
+  const v = m.view;
+  if (v && num(v.lat, -90, 90) !== null && num(v.lng, -180, 180) !== null && num(v.zoom, 1, 19) !== null) {
+    out.view = { lat: num(v.lat, -90, 90), lng: num(v.lng, -180, 180), zoom: Math.round(Number(v.zoom)) };
+  }
+  return JSON.stringify(out);
+}
+const parseMap = (text) => { if (!text) return null; try { return JSON.parse(text); } catch { return null; } };
+
 function migrateStationDates() {
   const rows = db.prepare("SELECT s.id, s.note, t.start_date AS tripStart FROM stations s JOIN trips t ON t.id = s.trip_id").all();
   const upd = db.prepare("UPDATE stations SET date_from = ?, date_to = ?, note = '' WHERE id = ?");
@@ -552,14 +618,19 @@ function getTrip(id) {
            t.start_date AS startDate, t.end_date AS endDate, t.long_text AS longText,
            t.created_at AS createdAt, t.updated_at AS updatedAt,
            t.created_by AS createdBy, a.username AS createdByName, t.published, t.publish_from AS publishFrom,
-           (SELECT g.id FROM images g WHERE g.id = t.cover_image_id AND g.trip_id = t.id) AS coverImageId
+           (SELECT g.id FROM images g WHERE g.id = t.cover_image_id AND g.trip_id = t.id) AS coverImageId,
+           (SELECT s.id FROM stations s WHERE s.id = t.favorite_station_id AND s.trip_id = t.id) AS favoriteStationId
     FROM trips t LEFT JOIN accounts a ON a.id = t.created_by
     WHERE t.id = ?
   `).get(id);
   if (!trip) return null;
 
   trip.stations = db.prepare(`
-    SELECT id, name, note, date_from AS dateFrom, date_to AS dateTo, report FROM stations WHERE trip_id = ? ORDER BY position
+    SELECT id, kind, name, note, date_from AS dateFrom, date_to AS dateTo, report, map_data AS mapData
+    FROM stations WHERE trip_id = ? ORDER BY position
+  `).all(id).map((s) => ({ ...s, mapData: parseMap(s.mapData) }));
+  trip.folders = db.prepare(`
+    SELECT id, station_id AS stationId, name FROM image_folders WHERE trip_id = ? ORDER BY position
   `).all(id);
 
   trip.categories = db.prepare(`
@@ -572,7 +643,7 @@ function getTrip(id) {
   // Nur Metadaten - die Bilddatei kommt ueber GET /api/images/:id.
   trip.images = db.prepare(`
     SELECT id, name, mime, bytes, created_at AS createdAt, (scene_file IS NOT NULL) AS hasScene,
-           (original_file IS NOT NULL) AS hasOriginal, original_name AS originalName, station_id AS stationId
+           (original_file IS NOT NULL) AS hasOriginal, original_name AS originalName, station_id AS stationId, folder_id AS folderId
     FROM images WHERE trip_id = ? ORDER BY position
   `).all(id).map((img) => ({ ...img, hasScene: !!img.hasScene, hasOriginal: !!img.hasOriginal, url: `api/images/${img.id}` }));
 
@@ -594,18 +665,20 @@ function writeStations(tripId, stations) {
     db.prepare("DELETE FROM stations WHERE trip_id = ?").run(tripId);
     existing.clear();
   }
-  const update = db.prepare("UPDATE stations SET name = ?, note = ?, date_from = ?, date_to = ?, report = ?, position = ? WHERE id = ? AND trip_id = ?");
-  const insert = db.prepare("INSERT INTO stations (id, trip_id, name, note, date_from, date_to, report, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+  const update = db.prepare("UPDATE stations SET name = ?, note = ?, date_from = ?, date_to = ?, report = ?, position = ?, kind = ?, map_data = ? WHERE id = ? AND trip_id = ?");
+  const insert = db.prepare("INSERT INTO stations (id, trip_id, name, note, date_from, date_to, report, position, kind, map_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
   stations.forEach((st, index) => {
     const name = text(st && st.name, "stations[].name", { max: 80 }).trim();
     const note = text(st && st.note, "stations[].note", { max: 60 }).trim();
     const report = text(st && st.report, "stations[].report", { max: 20000 });
     const { dateFrom, dateTo } = stationDates(st);
+    const kind = entryKind(st && st.kind);
+    const mapData = normalizeMap(st && st.mapData);
     const id = st && st.id ? String(st.id) : null;
     if (id && existing.has(id)) {
-      update.run(name || "(ohne Namen)", note, dateFrom, dateTo, report, index, id, tripId);
+      update.run(name || "(ohne Namen)", note, dateFrom, dateTo, report, index, kind, mapData, id, tripId);
     } else if (name) {
-      insert.run(makeId(), tripId, name, note, dateFrom, dateTo, report, index);   // leere neue Zeilen still verwerfen
+      insert.run(makeId(), tripId, name, note, dateFrom, dateTo, report, index, kind, mapData);   // leere neue Zeilen still verwerfen
     }
   });
 }
@@ -623,17 +696,19 @@ function setCoverImage(tripId, imageId) {
 /** Eine Station sofort anlegen (hinten angehaengt). */
 function addStation(tripId, input) {
   const name = text(input && input.name, "name", { max: 80, required: true }).trim();
-  if (!name) throw new HttpError(400, "Die Station braucht einen Ort.");
+  if (!name) throw new HttpError(400, "Der Eintrag braucht einen Namen.");
   const note = text(input && input.note, "note", { max: 60 }).trim();
   const { dateFrom, dateTo } = stationDates(input);
+  const kind = entryKind(input && input.kind);
+  const mapData = normalizeMap(input && input.mapData);
   return transaction(() => {
     if (!db.prepare("SELECT 1 FROM trips WHERE id = ?").get(tripId)) throw new HttpError(404, `Reise "${tripId}" nicht gefunden.`);
     const position = db.prepare("SELECT COALESCE(MAX(position) + 1, 0) AS p FROM stations WHERE trip_id = ?").get(tripId).p;
     const id = makeId();
-    db.prepare("INSERT INTO stations (id, trip_id, name, note, date_from, date_to, report, position) VALUES (?, ?, ?, ?, ?, ?, '', ?)")
-      .run(id, tripId, name, note, dateFrom, dateTo, position);
+    db.prepare("INSERT INTO stations (id, trip_id, name, note, date_from, date_to, report, position, kind, map_data) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?)")
+      .run(id, tripId, name, note, dateFrom, dateTo, position, kind, mapData);
     db.prepare("UPDATE trips SET updated_at = ? WHERE id = ?").run(nowIso(), tripId);
-    return { id, name, note, dateFrom, dateTo, report: "" };
+    return { id, kind, name, note, dateFrom, dateTo, report: "", mapData: parseMap(mapData) };
   });
 }
 
@@ -648,7 +723,9 @@ function deleteStation(stationId) {
   return transaction(() => {
     const tripId = stationTripId(stationId);
     if (!tripId) return { movedImages: 0 };
-    const moved = db.prepare("UPDATE images SET station_id = NULL WHERE station_id = ?").run(String(stationId)).changes;
+    const moved = db.prepare("UPDATE images SET station_id = NULL, folder_id = NULL WHERE station_id = ?").run(String(stationId)).changes;
+    db.prepare("DELETE FROM image_folders WHERE station_id = ?").run(String(stationId));
+    db.prepare("UPDATE trips SET favorite_station_id = NULL WHERE favorite_station_id = ?").run(String(stationId));
     db.prepare("DELETE FROM stations WHERE id = ?").run(String(stationId));
     db.prepare("UPDATE trips SET updated_at = ? WHERE id = ?").run(nowIso(), tripId);
     return { movedImages: moved };
@@ -663,16 +740,83 @@ function validStationId(tripId, stationId) {
 }
 
 /** Bild sofort einer anderen Station (oder keiner) zuordnen - hinten angehaengt. */
-function setImageStation(imageId, stationId) {
+function setImageStation(imageId, stationId, folderId = null) {
   return transaction(() => {
     const row = db.prepare("SELECT trip_id AS tripId FROM images WHERE id = ?").get(String(imageId));
     if (!row) throw new HttpError(404, `Bild "${imageId}" nicht gefunden.`);
     const sid = validStationId(row.tripId, stationId);
+    const fid = validFolderId(row.tripId, sid, folderId);
     const position = db.prepare("SELECT COALESCE(MAX(position) + 1, 0) AS p FROM images WHERE trip_id = ?").get(row.tripId).p;
-    db.prepare("UPDATE images SET station_id = ?, position = ? WHERE id = ?").run(sid, position, String(imageId));
+    db.prepare("UPDATE images SET station_id = ?, folder_id = ?, position = ? WHERE id = ?").run(sid, fid, position, String(imageId));
     db.prepare("UPDATE trips SET updated_at = ? WHERE id = ?").run(nowIso(), row.tripId);
-    return { id: String(imageId), stationId: sid };
+    return { id: String(imageId), stationId: sid, folderId: fid };
   });
+}
+
+/** Ordner eines Bildes pruefen: gehoert zur Reise und zum selben Eintrag (null = ohne Ordner). */
+function validFolderId(tripId, stationId, folderId) {
+  if (folderId == null || folderId === "") return null;
+  const f = db.prepare("SELECT trip_id AS tripId, station_id AS stationId FROM image_folders WHERE id = ?").get(String(folderId));
+  if (!f || f.tripId !== tripId || (f.stationId || null) !== (stationId || null)) {
+    throw new HttpError(400, "Dieser Ordner gehört nicht zu diesem Eintrag.");
+  }
+  return String(folderId);
+}
+
+/* ---- Bilder-Ordner: sofort anlegen, umbenennen, entfernen ---- */
+function folderTripId(folderId) {
+  const row = db.prepare("SELECT trip_id AS tripId FROM image_folders WHERE id = ?").get(String(folderId));
+  return row ? row.tripId : null;
+}
+
+function addFolder(tripId, input) {
+  const name = text(input && input.name, "name", { max: 60, required: true }).trim();
+  if (!name) throw new HttpError(400, "Der Ordner braucht einen Namen.");
+  return transaction(() => {
+    const stationId = validStationId(tripId, input && input.stationId);
+    const position = db.prepare("SELECT COALESCE(MAX(position) + 1, 0) AS p FROM image_folders WHERE trip_id = ?").get(tripId).p;
+    const id = makeId();
+    db.prepare("INSERT INTO image_folders (id, trip_id, station_id, name, position) VALUES (?, ?, ?, ?, ?)").run(id, tripId, stationId, name, position);
+    return { id, stationId, name };
+  });
+}
+
+function renameFolder(folderId, input) {
+  const name = text(input && input.name, "name", { max: 60, required: true }).trim();
+  if (!name) throw new HttpError(400, "Der Ordner braucht einen Namen.");
+  db.prepare("UPDATE image_folders SET name = ? WHERE id = ?").run(name, String(folderId));
+  return { id: String(folderId), name };
+}
+
+/** Ordner entfernen - seine Bilder bleiben im Eintrag (ohne Ordner). */
+function deleteFolder(folderId) {
+  return transaction(() => {
+    const moved = db.prepare("UPDATE images SET folder_id = NULL WHERE folder_id = ?").run(String(folderId)).changes;
+    db.prepare("DELETE FROM image_folders WHERE id = ?").run(String(folderId));
+    return { movedImages: moved };
+  });
+}
+
+/** Reihenfolge der Eintraege sofort speichern: genannte vorne, uebrige dahinter. */
+function setStationOrder(tripId, ids) {
+  if (!Array.isArray(ids)) throw new HttpError(400, 'Feld "ids" muss eine Liste sein.');
+  return transaction(() => {
+    const current = db.prepare("SELECT id FROM stations WHERE trip_id = ? ORDER BY position").all(tripId).map((r) => r.id);
+    const known = new Set(current);
+    const front = [...new Set(ids.map(String))].filter((id) => known.has(id));
+    const rest = current.filter((id) => !front.includes(id));
+    const upd = db.prepare("UPDATE stations SET position = ? WHERE id = ?");
+    [...front, ...rest].forEach((id, i) => upd.run(i, id));
+    db.prepare("UPDATE trips SET updated_at = ? WHERE id = ?").run(nowIso(), tripId);
+    return { ids: [...front, ...rest] };
+  });
+}
+
+/** Favorit der Reise sofort setzen (Eintrag dieser Reise) oder entfernen (null). */
+function setFavorite(tripId, stationId) {
+  const sid = validStationId(tripId, stationId);
+  db.prepare("UPDATE trips SET favorite_station_id = ? WHERE id = ?").run(sid, tripId);
+  return { favoriteStationId: sid };
 }
 
 function writeCategories(tripId, categories) {
@@ -774,7 +918,7 @@ function normalizeTripInput(input) {
     destination: text(input.destination, "destination", { max: 80 }).trim(),
     startDate,
     endDate,
-    longText: text(input.longText, "longText", { max: 20000 }),
+    longText: input.longText === undefined ? undefined : text(input.longText, "longText", { max: 20000 }),   // alt: Reisebericht ist jetzt ein Eintrag
     published: input.published === undefined ? undefined : !!input.published,
     publishFrom: input.publishFrom === undefined ? undefined : isoDate(input.publishFrom, "publishFrom"),
     categories: normalizeCategories(input.categories),
@@ -808,7 +952,7 @@ function createTrip(input, accountId) {
     db.prepare(`
       INSERT INTO trips (id, name, short_desc, destination, start_date, end_date, long_text, published, publish_from, created_by, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, data.name, data.shortDesc, data.destination, data.startDate, data.endDate, data.longText, data.published ? 1 : 0, data.publishFrom || "", accountId, ts, ts);
+    `).run(id, data.name, data.shortDesc, data.destination, data.startDate, data.endDate, data.longText || "", data.published ? 1 : 0, data.publishFrom || "", accountId, ts, ts);
     writeCategories(id, data.categories);
     writeStations(id, data.stations);
     writeImages(id, [...(data.images || []), ...data.addImages]);
@@ -824,9 +968,9 @@ function updateTrip(id, input) {
     }
     db.prepare(`
       UPDATE trips SET name = ?, short_desc = ?, destination = ?, start_date = ?, end_date = ?,
-                       long_text = ?, updated_at = ?
+                       long_text = COALESCE(?, long_text), updated_at = ?
       WHERE id = ?
-    `).run(data.name, data.shortDesc, data.destination, data.startDate, data.endDate, data.longText, nowIso(), id);
+    `).run(data.name, data.shortDesc, data.destination, data.startDate, data.endDate, data.longText === undefined ? null : data.longText, nowIso(), id);
     if (data.published !== undefined) db.prepare("UPDATE trips SET published = ? WHERE id = ?").run(data.published ? 1 : 0, id);
     if (data.publishFrom !== undefined) db.prepare("UPDATE trips SET publish_from = ? WHERE id = ?").run(data.publishFrom, id);
     writeCategories(id, data.categories);
@@ -873,11 +1017,12 @@ function insertImage(tripId, input) {
   const old = input.replaces
     ? db.prepare(`SELECT id, name, mime, file, scene_file AS sceneFile, position, created_at AS createdAt,
                          original_file AS originalFile, original_mime AS originalMime, original_name AS originalName,
-                         station_id AS stationId
+                         station_id AS stationId, folder_id AS folderId
                   FROM images WHERE id = ? AND trip_id = ?`).get(String(input.replaces), tripId)
     : null;
   // Station: mitgeschickt, sonst die des ersetzten Bildes
   const stationId = input.stationId !== undefined ? validStationId(tripId, input.stationId) : (old ? old.stationId : null);
+  const folderId = input.folderId !== undefined ? validFolderId(tripId, stationId, input.folderId) : (old && old.stationId === stationId ? old.folderId : null);
   // Original behalten: wird ein (noch unbearbeitetes) Foto ersetzt, ist seine Datei das
   // Original; ein schon bearbeitetes Foto reicht sein Original weiter. Zeichenblaetter haben keins.
   const original = !old ? null
@@ -897,11 +1042,11 @@ function insertImage(tripId, input) {
   const { file, sceneFile } = storeImageFiles(id, mime, buf, scene);
   if (old) db.prepare("UPDATE trips SET cover_image_id = ? WHERE id = ? AND cover_image_id = ?").run(id, tripId, old.id);
   db.prepare(
-    `INSERT INTO images (id, trip_id, name, mime, bytes, file, scene_file, position, created_at, original_file, original_mime, original_name, station_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO images (id, trip_id, name, mime, bytes, file, scene_file, position, created_at, original_file, original_mime, original_name, station_id, folder_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(id, tripId, name, mime, buf.length, file, sceneFile, position, createdAt,
-    original ? original.file : null, original ? original.mime : null, original ? original.name : null, stationId);
-  return { id, name, mime, bytes: buf.length, createdAt, hasScene: !!scene, hasOriginal: !!original, stationId,
+    original ? original.file : null, original ? original.mime : null, original ? original.name : null, stationId, folderId);
+  return { id, name, mime, bytes: buf.length, createdAt, hasScene: !!scene, hasOriginal: !!original, stationId, folderId,
     originalName: original ? original.name : null, url: `api/images/${id}`, replaced: old ? old.id : null };
 }
 
@@ -925,7 +1070,7 @@ function restoreOriginal(id) {
   return withSweep(() => transaction(() => {
     const row = db.prepare(`SELECT id, trip_id AS tripId, position, created_at AS createdAt,
                                    original_file AS file, original_mime AS mime, original_name AS name,
-                                   station_id AS stationId
+                                   station_id AS stationId, folder_id AS folderId
                             FROM images WHERE id = ?`).get(id);
     if (!row) throw new HttpError(404, `Bild "${id}" nicht gefunden.`);
     if (!row.file) throw new HttpError(400, "Dieses Bild hat kein gespeichertes Original.");
@@ -936,11 +1081,11 @@ function restoreOriginal(id) {
     const newId = makeId();
     db.prepare("UPDATE trips SET cover_image_id = ? WHERE id = ? AND cover_image_id = ?").run(newId, row.tripId, row.id);
     db.prepare(
-      "INSERT INTO images (id, trip_id, name, mime, bytes, file, scene_file, position, created_at, station_id) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)"
-    ).run(newId, row.tripId, row.name || "", row.mime, bytes, row.file, row.position, row.createdAt, row.stationId);
+      "INSERT INTO images (id, trip_id, name, mime, bytes, file, scene_file, position, created_at, station_id, folder_id) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)"
+    ).run(newId, row.tripId, row.name || "", row.mime, bytes, row.file, row.position, row.createdAt, row.stationId, row.folderId);
     db.prepare("UPDATE trips SET updated_at = ? WHERE id = ?").run(nowIso(), row.tripId);
     return { id: newId, name: row.name || "", mime: row.mime, bytes, createdAt: row.createdAt,
-      hasScene: false, hasOriginal: false, stationId: row.stationId, url: `api/images/${newId}`, replaced: row.id };
+      hasScene: false, hasOriginal: false, stationId: row.stationId, folderId: row.folderId, url: `api/images/${newId}`, replaced: row.id };
   }));
 }
 
@@ -1298,6 +1443,12 @@ module.exports = {
   deleteTrip,
   addImage,
   deleteImage,
+  addFolder,
+  renameFolder,
+  deleteFolder,
+  folderTripId,
+  setStationOrder,
+  setFavorite,
   setCoverImage,
   addStation,
   deleteStation,
