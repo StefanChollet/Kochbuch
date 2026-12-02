@@ -327,7 +327,7 @@ const routes = [
     sendJson(res, 201, db.addStation(id, await readJson(req)));
   }, "write"],
 
-  // Station entfernen - ihre Bilder werden zu allgemeinen Bildern der Reise
+  // Eintrag entfernen - die Bilder bleiben in der Bildverwaltung der Reise
   ["DELETE", /^\/api\/stations\/([^/]+)$/, async (req, res, ctx, id) => {
     const tripId = db.stationTripId(id);
     if (!tripId || !db.canAccessTrip(ctx.account, tripId)) throw new HttpError(404, `Station "${id}" nicht gefunden.`);
@@ -349,7 +349,7 @@ const routes = [
     sendJson(res, 200, db.setFavorite(id, body ? body.stationId : null));
   }, "write"],
 
-  /* ---- Bilder-Ordner: { stationId, name } anlegen, { name } umbenennen, entfernen ---- */
+  /* ---- Ordner der Bildverwaltung: { parentId, name } anlegen, { name, parentId } aendern, entfernen ---- */
   ["POST", /^\/api\/trips\/([^/]+)\/folders$/, async (req, res, ctx, id) => {
     requireTripEdit(ctx, id);
     sendJson(res, 201, db.addFolder(id, await readJson(req)));
@@ -358,7 +358,7 @@ const routes = [
     const tripId = db.folderTripId(id);
     if (!tripId || !db.canAccessTrip(ctx.account, tripId)) throw new HttpError(404, `Ordner "${id}" nicht gefunden.`);
     requireTripEdit(ctx, tripId);
-    sendJson(res, 200, db.renameFolder(id, await readJson(req)));
+    sendJson(res, 200, db.updateFolder(id,await readJson(req)));
   }, "write"],
   ["DELETE", /^\/api\/folders\/([^/]+)$/, async (req, res, ctx, id) => {
     const tripId = db.folderTripId(id);
@@ -367,13 +367,13 @@ const routes = [
     sendJson(res, 200, db.deleteFolder(id));
   }, "write"],
 
-  // Bild sofort einem Eintrag/Ordner zuordnen: { stationId, folderId } (null = allgemein / ohne Ordner)
-  ["PUT", /^\/api\/images\/([^/]+)\/station$/, async (req, res, ctx, id) => {
+  // Bild sofort in einen Ordner legen: { folderId } (null = ohne Ordner)
+  ["PUT", /^\/api\/images\/([^/]+)\/folder$/, async (req, res, ctx, id) => {
     const tripId = imageTripId(id);
     if (!tripId || !db.canAccessTrip(ctx.account, tripId)) throw new HttpError(404, `Bild "${id}" nicht gefunden.`);
     requireTripEdit(ctx, tripId);
     const body = await readJson(req);
-    sendJson(res, 200, db.setImageStation(id, body ? body.stationId : null, body ? body.folderId : null));
+    sendJson(res, 200, db.setImageFolder(id, body ? body.folderId : null));
   }, "write"],
 
   // Reihenfolge der Bilder sofort speichern: { ids: [...] }

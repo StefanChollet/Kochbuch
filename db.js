@@ -31,7 +31,11 @@ const path = require("node:path");
 // 10: Eintraege mit Typ (stations.kind: station/overview/report/map, stations.map_data), Favorit
 //     (trips.favorite_station_id), Bilder-Ordner (image_folders, images.folder_id); der Reisebericht
 //     der Reise (trips.long_text) wird ein Eintrag vom Typ "report"
-const SCHEMA_VERSION = 10;
+// 11: Bildverwaltung: alle Bilder gehoeren der Reise, Ordner mit Unterordnern (image_folders.parent_id);
+//     Eintraege bestehen aus Text- und Bildbloecken (stations.blocks), neuer Typ "slideshow"
+//     (stations.slides). Bisherige Bilder eines Eintrags landen in einem Ordner mit seinem Namen
+//     und als Bildbloecke im Eintrag.
+const SCHEMA_VERSION = 11;
 // Hoechstgroesse des gespeicherten Zeichenblatt-Inhalts (Objekte samt eingesetzter Fotos)
 const MAX_SCENE_CHARS = 20 * 1024 * 1024;
 // Kennung dieser Anwendung in der Datenbank: eine fremde Datenbankdatei
@@ -119,9 +123,11 @@ CREATE TABLE IF NOT EXISTS stations (
   note     TEXT NOT NULL DEFAULT '',
   date_from TEXT NOT NULL DEFAULT '',  -- JJJJ-MM-TT oder leer
   date_to   TEXT NOT NULL DEFAULT '',
-  kind     TEXT NOT NULL DEFAULT 'station',  -- station | overview | report | map
+  kind     TEXT NOT NULL DEFAULT 'station',  -- station | overview | report | map | slideshow
   map_data TEXT NOT NULL DEFAULT '',         -- Karte: JSON {places:[{name,lat,lng}], route, view}
-  report   TEXT NOT NULL DEFAULT '',   -- Reisebericht / Notizen der Station
+  report   TEXT NOT NULL DEFAULT '',   -- alt (bis Schema 10): Text des Eintrags - jetzt in blocks
+  blocks   TEXT NOT NULL DEFAULT '',   -- Inhalt: JSON [{type:"text",text} | {type:"image",imageId,align,caption}]
+  slides   TEXT NOT NULL DEFAULT '',   -- Diashow: JSON {effect, duration, transition, slides:[{imageId, effect}]}
   position INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_stations_trip ON stations(trip_id, position);
@@ -139,15 +145,16 @@ CREATE TABLE IF NOT EXISTS images (
   original_file TEXT,       -- bearbeitetes Foto: Datei des Originalfotos (NULL = keins)
   original_mime TEXT,
   original_name TEXT,
-  station_id TEXT,          -- Eintrag der Reise (NULL = allgemeines Bild)
-  folder_id TEXT            -- Ordner innerhalb des Eintrags bzw. der allgemeinen Bilder (NULL = ohne Ordner)
+  station_id TEXT,          -- alt (bis Schema 10): Eintrag des Bildes - seit 11 immer NULL
+  folder_id TEXT            -- Ordner der Bildverwaltung (NULL = ohne Ordner)
 );
 
--- Bilder-Ordner: je Eintrag (station_id) oder bei den allgemeinen Bildern (NULL)
+-- Ordner der Bildverwaltung einer Reise, verschachtelt ueber parent_id (NULL = oberste Ebene)
 CREATE TABLE IF NOT EXISTS image_folders (
   id         TEXT PRIMARY KEY,
   trip_id    TEXT NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
-  station_id TEXT,
+  station_id TEXT,          -- alt (bis Schema 10) - seit 11 immer NULL
+  parent_id  TEXT,
   name       TEXT NOT NULL,
   position   INTEGER NOT NULL
 );
@@ -217,6 +224,15 @@ function open(file, options = {}) {
     db.exec("ALTER TABLE stations ADD COLUMN kind TEXT NOT NULL DEFAULT 'station'");
     db.exec("ALTER TABLE stations ADD COLUMN map_data TEXT NOT NULL DEFAULT ''");
     migrateLongTextToReport();
+  }
+  // Schema 11: Bildverwaltung (Ordner mit Unterordnern), Text-/Bildbloecke, Diashow
+  if (!db.prepare("PRAGMA table_info(image_folders)").all().some((c) => c.name === "parent_id")) {
+    db.exec("ALTER TABLE image_folders ADD COLUMN parent_id TEXT");
+  }
+  if (!db.prepare("PRAGMA table_info(stations)").all().some((c) => c.name === "blocks")) {
+    db.exec("ALTER TABLE stations ADD COLUMN blocks TEXT NOT NULL DEFAULT ''");
+    db.exec("ALTER TABLE stations ADD COLUMN slides TEXT NOT NULL DEFAULT ''");
+    transaction(migrateToLibrary);
   }
 
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
@@ -419,7 +435,7 @@ function migrateLongTextToReport() {
 }
 
 /* ---- Eintraege: Typ und Karte ---- */
-const ENTRY_KINDS = ["station", "overview", "report", "map"];
+const ENTRY_KINDS = ["station", "overview", "report", "map", "slideshow"];
 function entryKind(value) {
   const k = value == null || value === "" ? "station" : String(value);
   if (!ENTRY_KINDS.includes(k)) throw new HttpError(400, `Unbekannter Eintragstyp "${k}".`);
@@ -446,6 +462,101 @@ function normalizeMap(value) {
   return JSON.stringify(out);
 }
 const parseMap = (text) => { if (!text) return null; try { return JSON.parse(text); } catch { return null; } };
+
+/* ---- Inhalt der Eintraege: Text- und Bildbloecke, Diashow ---- */
+const IMAGE_ALIGNS = ["left", "right", "full"];
+const SLIDE_EFFECTS = ["fade", "slide", "zoom", "none"];
+const parseJson = (text, fallback) => { if (!text) return fallback; try { return JSON.parse(text); } catch { return fallback; } };
+
+/** Ids aller Bilder einer Reise (zum Pruefen von Verweisen). */
+const tripImageIds = (tripId) => new Set(db.prepare("SELECT id FROM images WHERE trip_id = ?").all(tripId).map((r) => r.id));
+
+/** Bloecke pruefen: Text (max. 20000 Zeichen) oder Bild der Reise mit Ausrichtung und Bildlegende. */
+function normalizeBlocks(value, imageIds) {
+  if (value == null || value === "") return "[]";
+  let list = value;
+  if (typeof list === "string") list = parseJson(list, null);
+  if (!Array.isArray(list)) throw new HttpError(400, "Inhalt des Eintrags ist ungültig.");
+  if (list.length > 300) throw new HttpError(400, "Ein Eintrag hat höchstens 300 Blöcke.");
+  const out = [];
+  for (const b of list) {
+    if (!b || typeof b !== "object") continue;
+    if (b.type === "text") {
+      const t = text(b.text, "blocks[].text", { max: 20000 });
+      out.push({ type: "text", text: t });
+    } else if (b.type === "image") {
+      const imageId = b.imageId == null ? "" : String(b.imageId);
+      if (!imageIds.has(imageId)) continue;            // Bild gibt es nicht (mehr): Block entfaellt
+      out.push({ type: "image", imageId, align: IMAGE_ALIGNS.includes(b.align) ? b.align : "full",
+        caption: text(b.caption, "blocks[].caption", { max: 200 }).trim() });
+    }
+  }
+  return JSON.stringify(out);
+}
+
+/** Diashow pruefen: Uebergang, Anzeigedauer, Uebergangsdauer und Bilder (je mit eigenem Uebergang). */
+function normalizeSlides(value, imageIds) {
+  if (value == null || value === "") return "";
+  let m = value;
+  if (typeof m === "string") m = parseJson(m, null);
+  if (!m || typeof m !== "object") throw new HttpError(400, "Diashow-Daten sind ungültig.");
+  const num = (v, min, max, def) => { const n = Number(v); return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n * 10) / 10)) : def; };
+  const slides = (Array.isArray(m.slides) ? m.slides : []).slice(0, 1000)
+    .filter((sl) => sl && imageIds.has(String(sl.imageId)))
+    .map((sl) => ({ imageId: String(sl.imageId), effect: SLIDE_EFFECTS.includes(sl.effect) ? sl.effect : "" }));
+  return JSON.stringify({
+    effect: SLIDE_EFFECTS.includes(m.effect) ? m.effect : "fade",
+    duration: num(m.duration, 1, 600, 6),
+    transition: num(m.transition, 0, 10, 1.5),
+    slides,
+  });
+}
+
+/** Ein Bild wurde ersetzt (bearbeitet / Original wiederhergestellt): Verweise in Bloecken und Diashows nachfuehren. */
+function replaceImageRefs(tripId, oldId, newId) {
+  const needle = `"${oldId}"`;
+  const rows = db.prepare("SELECT id, blocks, slides FROM stations WHERE trip_id = ? AND (instr(blocks, ?) > 0 OR instr(slides, ?) > 0)").all(tripId, needle, needle);
+  const upd = db.prepare("UPDATE stations SET blocks = ?, slides = ? WHERE id = ?");
+  for (const r of rows) upd.run(r.blocks.split(needle).join(`"${newId}"`), r.slides.split(needle).join(`"${newId}"`), r.id);
+}
+
+/** Ein Bild wurde geloescht: aus Bloecken und Diashows entfernen. */
+function removeImageRefs(tripId, imageId) {
+  const ids = tripImageIds(tripId);
+  const rows = db.prepare("SELECT id, blocks, slides FROM stations WHERE trip_id = ? AND (instr(blocks, ?) > 0 OR instr(slides, ?) > 0)").all(tripId, `"${imageId}"`, `"${imageId}"`);
+  const upd = db.prepare("UPDATE stations SET blocks = ?, slides = ? WHERE id = ?");
+  for (const r of rows) upd.run(normalizeBlocks(r.blocks, ids), normalizeSlides(r.slides, ids), r.id);
+}
+
+/**
+ * Schema 11: Bisher gehoerten Bilder und Ordner zu einem Eintrag. Jetzt gibt es
+ * eine Bildverwaltung je Reise: ein Eintrag mit Bildern bekommt dort einen Ordner
+ * mit seinem Namen (seine Ordner werden Unterordner). Im Eintrag selbst werden
+ * Text und Bilder zu Bloecken - so bleibt alles sichtbar wie bisher.
+ */
+function migrateToLibrary() {
+  const stations = db.prepare("SELECT id, trip_id AS tripId, name, kind, report FROM stations ORDER BY trip_id, position").all();
+  const imagesOf = db.prepare("SELECT id FROM images WHERE station_id = ? ORDER BY position");
+  const foldersOf = db.prepare("SELECT id FROM image_folders WHERE station_id = ?");
+  const LABELS = { station: "Station", overview: "Reiseübersicht", report: "Reisebericht", map: "Karte" };
+  for (const st of stations) {
+    const blocks = [];
+    if (String(st.report || "").trim()) blocks.push({ type: "text", text: st.report });
+    const imgs = imagesOf.all(st.id);
+    imgs.forEach((i) => blocks.push({ type: "image", imageId: i.id, align: "full", caption: "" }));
+    db.prepare("UPDATE stations SET blocks = ? WHERE id = ?").run(JSON.stringify(blocks), st.id);
+    const subs = foldersOf.all(st.id);
+    if (!imgs.length && !subs.length) continue;
+    const folderId = makeId();
+    const position = db.prepare("SELECT COALESCE(MAX(position) + 1, 0) AS p FROM image_folders WHERE trip_id = ?").get(st.tripId).p;
+    db.prepare("INSERT INTO image_folders (id, trip_id, station_id, parent_id, name, position) VALUES (?, ?, NULL, NULL, ?, ?)")
+      .run(folderId, st.tripId, String(st.name || LABELS[st.kind] || "Eintrag").slice(0, 60), position);
+    db.prepare("UPDATE image_folders SET parent_id = ?, station_id = NULL WHERE station_id = ?").run(folderId, st.id);
+    db.prepare("UPDATE images SET folder_id = ? WHERE station_id = ? AND folder_id IS NULL").run(folderId, st.id);
+  }
+  db.exec("UPDATE images SET station_id = NULL");
+  db.exec("UPDATE image_folders SET station_id = NULL");
+}
 
 function migrateStationDates() {
   const rows = db.prepare("SELECT s.id, s.note, t.start_date AS tripStart FROM stations s JOIN trips t ON t.id = s.trip_id").all();
@@ -626,11 +737,11 @@ function getTrip(id) {
   if (!trip) return null;
 
   trip.stations = db.prepare(`
-    SELECT id, kind, name, note, date_from AS dateFrom, date_to AS dateTo, report, map_data AS mapData
+    SELECT id, kind, name, note, date_from AS dateFrom, date_to AS dateTo, map_data AS mapData, blocks, slides
     FROM stations WHERE trip_id = ? ORDER BY position
-  `).all(id).map((s) => ({ ...s, mapData: parseMap(s.mapData) }));
+  `).all(id).map((s) => ({ ...s, mapData: parseMap(s.mapData), blocks: parseJson(s.blocks, []), slides: parseJson(s.slides, null) }));
   trip.folders = db.prepare(`
-    SELECT id, station_id AS stationId, name FROM image_folders WHERE trip_id = ? ORDER BY position
+    SELECT id, parent_id AS parentId, name FROM image_folders WHERE trip_id = ? ORDER BY position
   `).all(id);
 
   trip.categories = db.prepare(`
@@ -643,7 +754,7 @@ function getTrip(id) {
   // Nur Metadaten - die Bilddatei kommt ueber GET /api/images/:id.
   trip.images = db.prepare(`
     SELECT id, name, mime, bytes, created_at AS createdAt, (scene_file IS NOT NULL) AS hasScene,
-           (original_file IS NOT NULL) AS hasOriginal, original_name AS originalName, station_id AS stationId, folder_id AS folderId
+           (original_file IS NOT NULL) AS hasOriginal, original_name AS originalName, folder_id AS folderId
     FROM images WHERE trip_id = ? ORDER BY position
   `).all(id).map((img) => ({ ...img, hasScene: !!img.hasScene, hasOriginal: !!img.hasOriginal, url: `api/images/${img.id}` }));
 
@@ -665,20 +776,24 @@ function writeStations(tripId, stations) {
     db.prepare("DELETE FROM stations WHERE trip_id = ?").run(tripId);
     existing.clear();
   }
-  const update = db.prepare("UPDATE stations SET name = ?, note = ?, date_from = ?, date_to = ?, report = ?, position = ?, kind = ?, map_data = ? WHERE id = ? AND trip_id = ?");
-  const insert = db.prepare("INSERT INTO stations (id, trip_id, name, note, date_from, date_to, report, position, kind, map_data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  const imageIds = tripImageIds(tripId);
+  const update = db.prepare("UPDATE stations SET name = ?, note = ?, date_from = ?, date_to = ?, position = ?, kind = ?, map_data = ?, blocks = COALESCE(?, blocks), slides = COALESCE(?, slides) WHERE id = ? AND trip_id = ?");
+  const insert = db.prepare("INSERT INTO stations (id, trip_id, name, note, date_from, date_to, report, position, kind, map_data, blocks, slides) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)");
   stations.forEach((st, index) => {
     const name = text(st && st.name, "stations[].name", { max: 80 }).trim();
     const note = text(st && st.note, "stations[].note", { max: 60 }).trim();
-    const report = text(st && st.report, "stations[].report", { max: 20000 });
     const { dateFrom, dateTo } = stationDates(st);
     const kind = entryKind(st && st.kind);
     const mapData = normalizeMap(st && st.mapData);
+    // Inhalt: fehlt er, bleibt der gespeicherte (alte Seite); ein alter "report" wird ein Textblock
+    let blocks = st && st.blocks !== undefined ? normalizeBlocks(st.blocks, imageIds) : null;
+    if (blocks === null && st && typeof st.report === "string" && st.report.trim()) blocks = normalizeBlocks([{ type: "text", text: st.report }], imageIds);
+    const slides = st && st.slides !== undefined ? normalizeSlides(st.slides, imageIds) : null;
     const id = st && st.id ? String(st.id) : null;
     if (id && existing.has(id)) {
-      update.run(name || "(ohne Namen)", note, dateFrom, dateTo, report, index, kind, mapData, id, tripId);
+      update.run(name || "(ohne Namen)", note, dateFrom, dateTo, index, kind, mapData, blocks, slides, id, tripId);
     } else if (name) {
-      insert.run(makeId(), tripId, name, note, dateFrom, dateTo, report, index, kind, mapData);   // leere neue Zeilen still verwerfen
+      insert.run(makeId(), tripId, name, note, dateFrom, dateTo, index, kind, mapData, blocks || "[]", slides || "");   // leere neue Zeilen still verwerfen
     }
   });
 }
@@ -705,10 +820,11 @@ function addStation(tripId, input) {
     if (!db.prepare("SELECT 1 FROM trips WHERE id = ?").get(tripId)) throw new HttpError(404, `Reise "${tripId}" nicht gefunden.`);
     const position = db.prepare("SELECT COALESCE(MAX(position) + 1, 0) AS p FROM stations WHERE trip_id = ?").get(tripId).p;
     const id = makeId();
-    db.prepare("INSERT INTO stations (id, trip_id, name, note, date_from, date_to, report, position, kind, map_data) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?)")
-      .run(id, tripId, name, note, dateFrom, dateTo, position, kind, mapData);
+    const slides = kind === "slideshow" ? normalizeSlides({}, new Set()) : "";
+    db.prepare("INSERT INTO stations (id, trip_id, name, note, date_from, date_to, report, position, kind, map_data, blocks, slides) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, '[]', ?)")
+      .run(id, tripId, name, note, dateFrom, dateTo, position, kind, mapData, slides);
     db.prepare("UPDATE trips SET updated_at = ? WHERE id = ?").run(nowIso(), tripId);
-    return { id, kind, name, note, dateFrom, dateTo, report: "", mapData: parseMap(mapData) };
+    return { id, kind, name, note, dateFrom, dateTo, mapData: parseMap(mapData), blocks: [], slides: parseJson(slides, null) };
   });
 }
 
@@ -718,17 +834,15 @@ function stationTripId(stationId) {
   return row ? row.tripId : null;
 }
 
-/** Station sofort entfernen; ihre Bilder werden zu allgemeinen Bildern der Reise. */
+/** Eintrag sofort entfernen - die Bilder bleiben in der Bildverwaltung der Reise. */
 function deleteStation(stationId) {
   return transaction(() => {
     const tripId = stationTripId(stationId);
-    if (!tripId) return { movedImages: 0 };
-    const moved = db.prepare("UPDATE images SET station_id = NULL, folder_id = NULL WHERE station_id = ?").run(String(stationId)).changes;
-    db.prepare("DELETE FROM image_folders WHERE station_id = ?").run(String(stationId));
+    if (!tripId) return { deleted: false };
     db.prepare("UPDATE trips SET favorite_station_id = NULL WHERE favorite_station_id = ?").run(String(stationId));
     db.prepare("DELETE FROM stations WHERE id = ?").run(String(stationId));
     db.prepare("UPDATE trips SET updated_at = ? WHERE id = ?").run(nowIso(), tripId);
-    return { movedImages: moved };
+    return { deleted: true };
   });
 }
 
@@ -739,61 +853,80 @@ function validStationId(tripId, stationId) {
   return String(stationId);
 }
 
-/** Bild sofort einer anderen Station (oder keiner) zuordnen - hinten angehaengt. */
-function setImageStation(imageId, stationId, folderId = null) {
+/** Bild sofort in einen Ordner der Bildverwaltung legen (null = ohne Ordner) - hinten angehaengt. */
+function setImageFolder(imageId, folderId) {
   return transaction(() => {
     const row = db.prepare("SELECT trip_id AS tripId FROM images WHERE id = ?").get(String(imageId));
     if (!row) throw new HttpError(404, `Bild "${imageId}" nicht gefunden.`);
-    const sid = validStationId(row.tripId, stationId);
-    const fid = validFolderId(row.tripId, sid, folderId);
+    const fid = validFolderId(row.tripId, folderId);
     const position = db.prepare("SELECT COALESCE(MAX(position) + 1, 0) AS p FROM images WHERE trip_id = ?").get(row.tripId).p;
-    db.prepare("UPDATE images SET station_id = ?, folder_id = ?, position = ? WHERE id = ?").run(sid, fid, position, String(imageId));
+    db.prepare("UPDATE images SET folder_id = ?, position = ? WHERE id = ?").run(fid, position, String(imageId));
     db.prepare("UPDATE trips SET updated_at = ? WHERE id = ?").run(nowIso(), row.tripId);
-    return { id: String(imageId), stationId: sid, folderId: fid };
+    return { id: String(imageId), folderId: fid };
   });
 }
 
-/** Ordner eines Bildes pruefen: gehoert zur Reise und zum selben Eintrag (null = ohne Ordner). */
-function validFolderId(tripId, stationId, folderId) {
+/** Ordner pruefen: gehoert zur Reise (null = ohne Ordner). */
+function validFolderId(tripId, folderId) {
   if (folderId == null || folderId === "") return null;
-  const f = db.prepare("SELECT trip_id AS tripId, station_id AS stationId FROM image_folders WHERE id = ?").get(String(folderId));
-  if (!f || f.tripId !== tripId || (f.stationId || null) !== (stationId || null)) {
-    throw new HttpError(400, "Dieser Ordner gehört nicht zu diesem Eintrag.");
-  }
+  if (folderTripId(folderId) !== tripId) throw new HttpError(400, "Dieser Ordner gehört nicht zur Reise.");
   return String(folderId);
 }
 
-/* ---- Bilder-Ordner: sofort anlegen, umbenennen, entfernen ---- */
+/* ---- Ordner der Bildverwaltung: sofort anlegen, umbenennen/verschieben, entfernen ---- */
 function folderTripId(folderId) {
   const row = db.prepare("SELECT trip_id AS tripId FROM image_folders WHERE id = ?").get(String(folderId));
   return row ? row.tripId : null;
+}
+
+/** Oberordner pruefen: gehoert zur Reise und liegt nicht im Ordner selbst (keine Schleife). */
+function validParentId(tripId, parentId, folderId = null) {
+  const pid = validFolderId(tripId, parentId);
+  for (let cur = pid, guard = 0; cur && guard < 1000; guard++) {
+    if (cur === folderId) throw new HttpError(400, "Ein Ordner kann nicht in sich selbst liegen.");
+    const row = db.prepare("SELECT parent_id AS parentId FROM image_folders WHERE id = ?").get(cur);
+    cur = row ? row.parentId : null;
+  }
+  return pid;
 }
 
 function addFolder(tripId, input) {
   const name = text(input && input.name, "name", { max: 60, required: true }).trim();
   if (!name) throw new HttpError(400, "Der Ordner braucht einen Namen.");
   return transaction(() => {
-    const stationId = validStationId(tripId, input && input.stationId);
+    const parentId = validParentId(tripId, input && input.parentId);
     const position = db.prepare("SELECT COALESCE(MAX(position) + 1, 0) AS p FROM image_folders WHERE trip_id = ?").get(tripId).p;
     const id = makeId();
-    db.prepare("INSERT INTO image_folders (id, trip_id, station_id, name, position) VALUES (?, ?, ?, ?, ?)").run(id, tripId, stationId, name, position);
-    return { id, stationId, name };
+    db.prepare("INSERT INTO image_folders (id, trip_id, station_id, parent_id, name, position) VALUES (?, ?, NULL, ?, ?, ?)").run(id, tripId, parentId, name, position);
+    return { id, parentId, name };
   });
 }
 
-function renameFolder(folderId, input) {
-  const name = text(input && input.name, "name", { max: 60, required: true }).trim();
-  if (!name) throw new HttpError(400, "Der Ordner braucht einen Namen.");
-  db.prepare("UPDATE image_folders SET name = ? WHERE id = ?").run(name, String(folderId));
-  return { id: String(folderId), name };
+/** Ordner umbenennen ({ name }) und/oder verschieben ({ parentId }, null = oberste Ebene). */
+function updateFolder(folderId, input) {
+  return transaction(() => {
+    const row = db.prepare("SELECT trip_id AS tripId, name, parent_id AS parentId FROM image_folders WHERE id = ?").get(String(folderId));
+    if (!row) throw new HttpError(404, `Ordner "${folderId}" nicht gefunden.`);
+    let name = row.name, parentId = row.parentId;
+    if (input && input.name !== undefined) {
+      name = text(input.name, "name", { max: 60, required: true }).trim();
+      if (!name) throw new HttpError(400, "Der Ordner braucht einen Namen.");
+    }
+    if (input && input.parentId !== undefined) parentId = validParentId(row.tripId, input.parentId, String(folderId));
+    db.prepare("UPDATE image_folders SET name = ?, parent_id = ? WHERE id = ?").run(name, parentId, String(folderId));
+    return { id: String(folderId), name, parentId };
+  });
 }
 
-/** Ordner entfernen - seine Bilder bleiben im Eintrag (ohne Ordner). */
+/** Ordner entfernen - seine Bilder und Unterordner rutschen eine Ebene hoeher. */
 function deleteFolder(folderId) {
   return transaction(() => {
-    const moved = db.prepare("UPDATE images SET folder_id = NULL WHERE folder_id = ?").run(String(folderId)).changes;
+    const row = db.prepare("SELECT parent_id AS parentId FROM image_folders WHERE id = ?").get(String(folderId));
+    if (!row) return { movedImages: 0 };
+    const moved = db.prepare("UPDATE images SET folder_id = ? WHERE folder_id = ?").run(row.parentId, String(folderId)).changes;
+    db.prepare("UPDATE image_folders SET parent_id = ? WHERE parent_id = ?").run(row.parentId, String(folderId));
     db.prepare("DELETE FROM image_folders WHERE id = ?").run(String(folderId));
-    return { movedImages: moved };
+    return { movedImages: moved, parentId: row.parentId };
   });
 }
 
@@ -1017,12 +1150,11 @@ function insertImage(tripId, input) {
   const old = input.replaces
     ? db.prepare(`SELECT id, name, mime, file, scene_file AS sceneFile, position, created_at AS createdAt,
                          original_file AS originalFile, original_mime AS originalMime, original_name AS originalName,
-                         station_id AS stationId, folder_id AS folderId
+                         folder_id AS folderId
                   FROM images WHERE id = ? AND trip_id = ?`).get(String(input.replaces), tripId)
     : null;
-  // Station: mitgeschickt, sonst die des ersetzten Bildes
-  const stationId = input.stationId !== undefined ? validStationId(tripId, input.stationId) : (old ? old.stationId : null);
-  const folderId = input.folderId !== undefined ? validFolderId(tripId, stationId, input.folderId) : (old && old.stationId === stationId ? old.folderId : null);
+  // Ordner: mitgeschickt, sonst der des ersetzten Bildes
+  const folderId = input.folderId !== undefined ? validFolderId(tripId, input.folderId) : (old ? old.folderId : null);
   // Original behalten: wird ein (noch unbearbeitetes) Foto ersetzt, ist seine Datei das
   // Original; ein schon bearbeitetes Foto reicht sein Original weiter. Zeichenblaetter haben keins.
   const original = !old ? null
@@ -1040,13 +1172,16 @@ function insertImage(tripId, input) {
   const id = makeId();
   // Erst die Dateien, dann der Datensatz - geht etwas schief, raeumt withSweep sie weg
   const { file, sceneFile } = storeImageFiles(id, mime, buf, scene);
-  if (old) db.prepare("UPDATE trips SET cover_image_id = ? WHERE id = ? AND cover_image_id = ?").run(id, tripId, old.id);
+  if (old) {
+    db.prepare("UPDATE trips SET cover_image_id = ? WHERE id = ? AND cover_image_id = ?").run(id, tripId, old.id);
+    replaceImageRefs(tripId, old.id, id);
+  }
   db.prepare(
     `INSERT INTO images (id, trip_id, name, mime, bytes, file, scene_file, position, created_at, original_file, original_mime, original_name, station_id, folder_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
   ).run(id, tripId, name, mime, buf.length, file, sceneFile, position, createdAt,
-    original ? original.file : null, original ? original.mime : null, original ? original.name : null, stationId, folderId);
-  return { id, name, mime, bytes: buf.length, createdAt, hasScene: !!scene, hasOriginal: !!original, stationId, folderId,
+    original ? original.file : null, original ? original.mime : null, original ? original.name : null, folderId);
+  return { id, name, mime, bytes: buf.length, createdAt, hasScene: !!scene, hasOriginal: !!original, folderId,
     originalName: original ? original.name : null, url: `api/images/${id}`, replaced: old ? old.id : null };
 }
 
@@ -1056,6 +1191,7 @@ function deleteImage(id) {
     const row = db.prepare("SELECT trip_id AS tripId FROM images WHERE id = ?").get(id);
     if (!row) return false;
     db.prepare("DELETE FROM images WHERE id = ?").run(id);
+    removeImageRefs(row.tripId, id);
     db.prepare("UPDATE trips SET updated_at = ? WHERE id = ?").run(nowIso(), row.tripId);
     return true;
   }));
@@ -1070,7 +1206,7 @@ function restoreOriginal(id) {
   return withSweep(() => transaction(() => {
     const row = db.prepare(`SELECT id, trip_id AS tripId, position, created_at AS createdAt,
                                    original_file AS file, original_mime AS mime, original_name AS name,
-                                   station_id AS stationId, folder_id AS folderId
+                                   folder_id AS folderId
                             FROM images WHERE id = ?`).get(id);
     if (!row) throw new HttpError(404, `Bild "${id}" nicht gefunden.`);
     if (!row.file) throw new HttpError(400, "Dieses Bild hat kein gespeichertes Original.");
@@ -1080,12 +1216,13 @@ function restoreOriginal(id) {
     db.prepare("DELETE FROM images WHERE id = ?").run(row.id);
     const newId = makeId();
     db.prepare("UPDATE trips SET cover_image_id = ? WHERE id = ? AND cover_image_id = ?").run(newId, row.tripId, row.id);
+    replaceImageRefs(row.tripId, row.id, newId);
     db.prepare(
-      "INSERT INTO images (id, trip_id, name, mime, bytes, file, scene_file, position, created_at, station_id, folder_id) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)"
-    ).run(newId, row.tripId, row.name || "", row.mime, bytes, row.file, row.position, row.createdAt, row.stationId, row.folderId);
+      "INSERT INTO images (id, trip_id, name, mime, bytes, file, scene_file, position, created_at, station_id, folder_id) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?)"
+    ).run(newId, row.tripId, row.name || "", row.mime, bytes, row.file, row.position, row.createdAt, row.folderId);
     db.prepare("UPDATE trips SET updated_at = ? WHERE id = ?").run(nowIso(), row.tripId);
     return { id: newId, name: row.name || "", mime: row.mime, bytes, createdAt: row.createdAt,
-      hasScene: false, hasOriginal: false, stationId: row.stationId, folderId: row.folderId, url: `api/images/${newId}`, replaced: row.id };
+      hasScene: false, hasOriginal: false, folderId: row.folderId, url: `api/images/${newId}`, replaced: row.id };
   }));
 }
 
@@ -1444,7 +1581,7 @@ module.exports = {
   addImage,
   deleteImage,
   addFolder,
-  renameFolder,
+  updateFolder,
   deleteFolder,
   folderTripId,
   setStationOrder,
@@ -1453,7 +1590,7 @@ module.exports = {
   addStation,
   deleteStation,
   stationTripId,
-  setImageStation,
+  setImageFolder,
   restoreOriginal,
   setImageOrder,
   getImage,

@@ -1,31 +1,24 @@
 "use strict";
 
 /* =========================================================================
-   Dia-Show der Detailseite.
+   Dia-Show (Eintrag vom Typ "Diashow").
 
-   1. "Dia-Show erstellen" oeffnet die Einstellungen: alle Bilder der Reise
-      (Fotos und uebernommene Zeichenblaetter) in der Reihenfolge der Reise,
-      Anzeigedauer je Bild (Standard 10 s), Uebergang (Standard 2 s) und
-      Art des Uebergangs (Ueberblenden, Schieben, Zoomen).
-   2. "Starten" spielt die Bilder im Vollbild ab, jedes so gross wie moeglich,
-      in einer Endlosschleife - beendet wird nur von Hand (Stopp oder Esc).
-      Pause/Weiter, vor und zurueck jederzeit; danach beliebig oft neu starten.
+   Diashow.play(slides, settings) spielt die Bilder sofort im Vollbild ab,
+   jedes so gross wie moeglich, in einer Endlosschleife - beendet wird nur
+   von Hand (Stopp oder Esc). Pause/Weiter, vor und zurueck jederzeit.
+   settings: { duration (s je Bild), transition (s), effect }
+   slides:   [{ src, name, effect? }] - effect je Bild ueberschreibt den
+             Standard der Show (fade | slide | zoom | none).
    ========================================================================= */
 const Diashow = (() => {
-  const dialog = document.getElementById("slideDialog");
-  const strip = document.getElementById("slideStrip");
-  const info = document.getElementById("slideInfo");
-  const durationInput = document.getElementById("slideDuration");
-  const transitionInput = document.getElementById("slideTransition");
-  const effectSelect = document.getElementById("slideEffect");
   const show = document.getElementById("slideShow");
   const layers = [document.getElementById("slideImgA"), document.getElementById("slideImgB")];
   const pauseBtn = document.getElementById("slidePauseBtn");
   const counter = document.getElementById("slideCounter");
   const pausedNote = document.getElementById("slidePaused");
-  const SETTINGS_KEY = "travelfy_slideshow";
+  const EFFECTS = ["fade", "slide", "zoom", "none"];
 
-  let slides = [];        // [{ src, name }]
+  let slides = [];        // [{ src, name, effect }]
   let index = 0;          // aktuelles Bild
   let current = 0;        // welche der beiden Ebenen gerade sichtbar ist
   let running = false;    // Show offen
@@ -35,70 +28,31 @@ const Diashow = (() => {
   let transitionTimer = null;
   let idleTimer = null;
   let wakeLock = null;
-  let settings = { duration: 10, transition: 2, effect: "fade" };
-
-  /* ------------------------------------------------- Einstellungen */
+  let settings = { duration: 6, transition: 1.5, effect: "fade" };
 
   const clamp = (v, min, max, fallback) => {
     const n = Number(v);
     return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
   };
 
-  function readSettings(){
-    return {
-      duration: clamp(durationInput.value, 1, 600, 10),
-      transition: clamp(transitionInput.value, 0, 10, 2),
-      effect: ["fade", "slide", "zoom"].includes(effectSelect.value) ? effectSelect.value : "fade",
+  /** Sofort abspielen. Muss aus einem Klick heraus aufgerufen werden (Vollbild). */
+  function play(list, opts = {}){
+    slides = (list || []).filter(s => s && s.src);
+    if(!slides.length) return false;
+    settings = {
+      duration: clamp(opts.duration, 1, 600, 6),
+      transition: clamp(opts.transition, 0, 10, 1.5),
+      effect: EFFECTS.includes(opts.effect) ? opts.effect : "fade",
     };
-  }
-
-  function formatTime(seconds){
-    const m = Math.floor(seconds / 60), s = Math.round(seconds % 60);
-    return m ? `${m} min ${s} s` : `${s} s`;
-  }
-
-  function updateInfo(){
-    const s = readSettings();
-    const round = slides.length * (s.duration + s.transition);
-    info.textContent = `${slides.length} ${slides.length === 1 ? "Bild" : "Bilder"} in der Reihenfolge der Reise – eine Runde dauert ${formatTime(round)}, danach beginnt sie von vorn.`;
-  }
-  [durationInput, transitionInput, effectSelect].forEach(el => el.addEventListener("input", updateInfo));
-
-  /** Einstellungen oeffnen. list: [{ src, name }] in der gewuenschten Reihenfolge. */
-  function open(list){
-    slides = list.filter(s => s && s.src);
-    if(!slides.length){
-      showStatus("Diese Reise hat noch keine Bilder – zuerst Fotos hochladen oder mit „Zeichnen“ ein Zeichenblatt erstellen.", "error");
-      return;
-    }
-    try{
-      const saved = JSON.parse(window.localStorage.getItem(SETTINGS_KEY) || "null");
-      if(saved){
-        durationInput.value = String(clamp(saved.duration, 1, 600, 10));
-        transitionInput.value = String(clamp(saved.transition, 0, 10, 2));
-        if(["fade", "slide", "zoom"].includes(saved.effect)) effectSelect.value = saved.effect;
-      }
-    }catch{ /* Standardwerte */ }
-    strip.innerHTML = slides.map((s, i) =>
-      `<li><span class="slide-strip-nr">${i + 1}</span><img src="${escapeHtml(s.src)}" alt="${escapeHtml(s.name || `Bild ${i + 1}`)}" loading="lazy"></li>`).join("");
-    updateInfo();
-    dialog.showModal();
-  }
-
-  document.getElementById("slideStartBtn").addEventListener("click", () => {
-    settings = readSettings();
-    durationInput.value = String(settings.duration);
-    transitionInput.value = String(settings.transition);
-    try{ window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); }catch{ /* egal */ }
-    dialog.close();
     start();
-  });
+    return true;
+  }
 
   /* ------------------------------------------------------- Ebenen */
 
   /** Startlage eines hereinkommenden Bildes bzw. Endlage des hinausgehenden. */
-  const ENTER = { fade: { opacity: "0", transform: "none" }, slide: { opacity: "1", transform: "translateX(100%)" }, zoom: { opacity: "0", transform: "scale(1.25)" } };
-  const LEAVE = { fade: { opacity: "0", transform: "none" }, slide: { opacity: "1", transform: "translateX(-100%)" }, zoom: { opacity: "0", transform: "scale(0.85)" } };
+  const ENTER = { fade: { opacity: "0", transform: "none" }, slide: { opacity: "1", transform: "translateX(100%)" }, zoom: { opacity: "0", transform: "scale(1.25)" }, none: { opacity: "0", transform: "none" } };
+  const LEAVE = { fade: { opacity: "0", transform: "none" }, slide: { opacity: "1", transform: "translateX(-100%)" }, zoom: { opacity: "0", transform: "scale(0.85)" }, none: { opacity: "0", transform: "none" } };
   const SHOWN = { opacity: "1", transform: "none" };
 
   function setLayer(img, state, seconds){
@@ -138,14 +92,16 @@ const Diashow = (() => {
     const incoming = layers[1 - current], outgoing = layers[current];
     await load(incoming, slides[next]);
     if(!running){ busy = false; return; }
-    const seconds = animate ? settings.transition : 0;
+    // Uebergang des hereinkommenden Bildes: eigener oder der Standard der Show
+    const effect = EFFECTS.includes(slides[next].effect) ? slides[next].effect : settings.effect;
+    const seconds = animate && effect !== "none" ? settings.transition : 0;
     // Startlage ohne Animation setzen, dann zur sichtbaren Lage gleiten
-    setLayer(incoming, ENTER[settings.effect], 0);
+    setLayer(incoming, ENTER[effect], 0);
     incoming.style.zIndex = "2";
     outgoing.style.zIndex = "1";
     void incoming.offsetWidth;   // Startlage wirksam machen, bevor der Uebergang beginnt
     setLayer(incoming, SHOWN, seconds);
-    setLayer(outgoing, LEAVE[settings.effect], seconds);
+    setLayer(outgoing, LEAVE[effect], seconds);
     index = next;
     current = 1 - current;
     updateCounter();
@@ -251,5 +207,5 @@ const Diashow = (() => {
     if(running && document.visibilityState === "visible") requestWakeLock();
   });
 
-  return { open, stop };
+  return { play, stop, EFFECTS };
 })();

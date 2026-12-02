@@ -3,7 +3,8 @@
 /* =========================================================================
    Detailseite einer Reise — anlegen (reise.html), ansehen und bearbeiten
    (reise.html?id=...). Aufbau wie das Kochbuch-Detail: Kopfdaten,
-   Reiseart (hoechstens eine), Stationen als Liste, Bericht, Bilder.
+   Reiseart (hoechstens eine), Eintraege (Text-/Bildbloecke, Karte, Diashow)
+   und die Bildverwaltung (nur beim Bearbeiten).
    ========================================================================= */
 const tripForm = document.getElementById("tripForm");
 const detailHeading = document.getElementById("detailHeading");
@@ -26,7 +27,6 @@ const stationFromInput = document.getElementById("stationFromInput");
 const stationToInput = document.getElementById("stationToInput");
 const imageInput = document.getElementById("imageInput");
 const imageListEl = document.getElementById("imageList");
-const saveTripBtn = document.getElementById("saveTripBtn");
 const deleteTripBtn = document.getElementById("deleteTripBtn");
 const cancelBtn = document.getElementById("cancelBtn");
 
@@ -35,9 +35,9 @@ let readOnly = false;
 let dirty = false;           // ungespeicherte Aenderungen -> Nachfrage beim Verlassen
 let leaving = false;         // gewollter Seitenwechsel (nach Speichern/Loeschen)
 let workingCategories = [];  // [{key, name}] - hoechstens ein Eintrag
-let workingStations = [];    // Eintraege: [{key, id, kind, name, note, dateFrom, dateTo, report, mapData}] - id fehlt nur bei einer noch neuen Reise
+let workingStations = [];    // Eintraege: [{key, id, kind, name, note, dateFrom, dateTo, mapData, blocks, show}] - id fehlt nur bei einer noch neuen Reise
 let openStationKey = null;   // Station, deren Block gerade offen ist (hoechstens einer)
-let workingImages = [];      // gespeichert: {key, id, name, url, stationKey, folderKey} | neu: {key, name, dataUrl, isNew, stationKey, folderKey}
+let workingImages = [];      // Bildverwaltung - gespeichert: {key, id, name, url, folderKey} | neu: {key, name, dataUrl, isNew, folderKey}
 
 /* ---- Kopfbereich: Titelbild bzw. Ferien-Illustration mit den Eckdaten ---- */
 let coverImageId = null;      // gewaehltes Titelbild (Bild-id) oder null
@@ -109,7 +109,7 @@ function renderHero(){
 
 [tripNameInput, tripShortDescInput, tripDestinationInput, tripStartDateInput, tripEndDateInput]
   .forEach(input => input.addEventListener("input", renderHero));
-tripPublishedInput.addEventListener("change", () => { dirty = true; renderHero(); });
+tripPublishedInput.addEventListener("change", () => { setDirty(true); renderHero(); });
 tripPublishFromInput.addEventListener("input", renderHero);
 
 /** Freigabe: Schild im Kopfbereich und Hinweis beim Schalter (sofort / ab Datum / nicht freigegeben). */
@@ -145,7 +145,7 @@ document.getElementById("categoryTiles").addEventListener("click", (e) => {
   const name = tile.dataset.category;
   const selected = workingCategories[0] && workingCategories[0].name.toLowerCase() === name.toLowerCase();
   workingCategories = selected ? [] : [{ key: makeId(), name }];
-  dirty = true;
+  setDirty(true);
   renderCategoryList();
 });
 
@@ -166,7 +166,7 @@ window.addEventListener("beforeunload", (e) => {
   if(dirty && !readOnly && !leaving){ e.preventDefault(); e.returnValue = ""; }
 });
 // Bild-Auswahl zaehlt nicht: Bilder werden sofort einzeln gespeichert.
-tripForm.addEventListener("input", (e) => { if(!e.target.matches('input[type="file"]')) dirty = true; });
+tripForm.addEventListener("input", (e) => { if(!e.target.matches('input[type="file"]')) setDirty(true); });
 
 /* ---- Reiseart ---- */
 function renderCategoryList(){
@@ -192,7 +192,7 @@ categoryList.addEventListener("click", (e) => {
   if(!e.target.closest('button[data-action="remove-category"]')) return;
   const row = e.target.closest("li.item-row");
   workingCategories = workingCategories.filter(c => c.key !== row.dataset.key);
-  dirty = true;
+  setDirty(true);
   renderCategoryList();
   categoryNameInput.focus();
 });
@@ -202,7 +202,7 @@ function takePendingCategory(){
   if(!name) return "";
   categoryNameInput.value = "";
   if(workingCategories.length === 0) workingCategories.push({ key: makeId(), name });
-  dirty = true;
+  setDirty(true);
   renderCategoryList();
   return name;
 }
@@ -216,26 +216,33 @@ categoryNameInput.addEventListener("keydown", (e) => {
 
 /* ---- Eintraege (Block "Stationen") ----
    Eine Liste von Eintraegen verschiedener Typen: Station, Reiseuebersicht
-   (automatische Zusammenfassung), Reisebericht und Karte (OpenStreetMap mit
-   Orten und Route). Ansehen: die ganze Zeile ist ein Link und oeffnet den
-   Block des Eintrags. Bearbeiten: Ziehen oder ↑/↓ ordnet neu (sofort
-   gespeichert), ☆ markiert den Favoriten (sofort) - er ist beim Oeffnen der
-   Reise gleich offen. Immer nur ein Block ist offen.
-   Jeder Block: Name, (von/bis), Text, Bilder mit Ordnern, Dia-Show.
-   Anlegen, Entfernen, Reihenfolge, Favorit und Ordner gelten sofort; Name,
-   Daten, Text und Karte werden mit "Speichern" gesichert. */
+   (automatische Zusammenfassung), Reisebericht, Karte (OpenStreetMap mit
+   Orten und Route) und Diashow. Ansehen: die ganze Zeile ist ein Link und
+   oeffnet den Block des Eintrags. Bearbeiten: Ziehen oder ↑/↓ ordnet neu
+   (sofort gespeichert), ☆ markiert den Favoriten (sofort) - er ist beim
+   Oeffnen der Reise gleich offen. Immer nur ein Block ist offen.
+   Inhalt eines Eintrags: Text- und Bildbloecke (Bilder aus der
+   Bildverwaltung, links/rechts mit Textumfluss oder ganze Breite).
+   Eine Diashow besteht aus ausgewaehlten Bildern mit Uebergang.
+   Anlegen, Entfernen, Reihenfolge und Favorit gelten sofort; alles andere
+   sichert "Speichern" - der Knopf steht in jedem Block. */
 const KINDS = {
-  station:  { icon: "📍", label: "Station",        textLabel: "Reisebericht / Notizen", placeholder: "Was war an diesem Ort besonders?" },
-  overview: { icon: "🧭", label: "Reiseübersicht", textLabel: "Text zur Übersicht",     placeholder: "Ein paar Worte zur ganzen Reise …" },
-  report:   { icon: "📝", label: "Reisebericht",   textLabel: "Reisebericht",           placeholder: "Unterkünfte, Erlebnisse, Tipps …" },
-  map:      { icon: "🗺", label: "Karte",          textLabel: "Notizen zur Karte",      placeholder: "Was zeigt die Karte?" }
+  station:   { icon: "📍", label: "Station",        hint: "Was war an diesem Ort besonders?" },
+  overview:  { icon: "🧭", label: "Reiseübersicht", hint: "Ein paar Worte zur ganzen Reise …" },
+  report:    { icon: "📝", label: "Reisebericht",   hint: "Unterkünfte, Erlebnisse, Tipps …" },
+  map:       { icon: "🗺", label: "Karte",          hint: "Was zeigt die Karte?" },
+  slideshow: { icon: "🎞", label: "Diashow",        hint: "" }
 };
 const kindOf = (st) => KINDS[st.kind] ? st.kind : "station";
 const hasDates = (kind) => kind === "station" || kind === "report";
 const stationByKey = (key) => workingStations.find(st => st.key === key) || null;
-let workingFolders = [];      // [{key, id, stationKey, name}] - Bilder-Ordner je Eintrag bzw. allgemein (stationKey null)
+let workingFolders = [];      // Ordner der Bildverwaltung: [{key, id, parentKey, name}]
 let favoriteKey = null;       // Favorit (Eintrag-key) oder null
 const maps = new Map();       // Eintrag-key -> Karte (karte.js)
+
+const EFFECTS = { fade: "Überblenden", slide: "Schieben", zoom: "Zoomen", none: "Ohne Übergang" };
+const ALIGNS = { right: "Rechts, Text umfliesst", left: "Links, Text umfliesst", full: "Ganze Breite" };
+const defaultShow = () => ({ effect: "fade", duration: 6, transition: 1.5, slides: [] });
 
 const isoOf = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 const fmtDate = (iso) => iso ? parseDay(iso).toLocaleDateString("de-CH", { day: "2-digit", month: "2-digit", year: "numeric" }) : "";
@@ -244,10 +251,30 @@ function stationRange(st){
   if(!st.dateFrom) return "";
   return st.dateTo && st.dateTo !== st.dateFrom ? `${fmtDate(st.dateFrom)} – ${fmtDate(st.dateTo)}` : fmtDate(st.dateFrom);
 }
-const freshStation = (fields) => ({ key: makeId(), id: null, kind: "station", name: "", note: "", dateFrom: "", dateTo: "", report: "", mapData: null, ...fields });
+const blockFrom = (b) => b.type === "image"
+  ? { key: makeId(), type: "image", imageKey: b.imageId, align: ALIGNS[b.align] ? b.align : "full", caption: b.caption || "" }
+  : { key: makeId(), type: "text", text: b.text || "" };
+function showFrom(s){
+  const d = defaultShow();
+  if(!s) return d;
+  const num = (v, def) => Number.isFinite(Number(v)) ? Number(v) : def;
+  return { effect: EFFECTS[s.effect] ? s.effect : d.effect, duration: num(s.duration, d.duration), transition: num(s.transition, d.transition),
+    slides: (s.slides || []).map(sl => ({ key: makeId(), imageKey: sl.imageId, effect: EFFECTS[sl.effect] ? sl.effect : "" })) };
+}
+const freshStation = (fields) => ({ key: makeId(), id: null, kind: "station", name: "", note: "", dateFrom: "", dateTo: "", mapData: null, blocks: [], show: defaultShow(), ...fields });
 const fromServer = (saved) => ({ key: saved.id, id: saved.id, kind: saved.kind || "station", name: saved.name, note: saved.note || "",
-  dateFrom: saved.dateFrom || "", dateTo: saved.dateTo || "", report: saved.report || "", mapData: saved.mapData || null });
-const entryCount = (key) => workingImages.filter(i => i.stationKey === key).length;
+  dateFrom: saved.dateFrom || "", dateTo: saved.dateTo || "", mapData: saved.mapData || null,
+  blocks: (saved.blocks || []).map(blockFrom), show: showFrom(saved.slides) });
+const imageByKey = (key) => workingImages.find(i => i.key === key) || null;
+const imgSrc = (img) => img ? (img.url || img.dataUrl || "") : "";
+/** Bilder, die ein Eintrag zeigt: Bildbloecke bzw. Bilder der Diashow. */
+function entryImageKeys(st){
+  const keys = kindOf(st) === "slideshow" ? st.show.slides.map(s => s.imageKey) : st.blocks.filter(b => b.type === "image").map(b => b.imageKey);
+  return keys.filter(k => imageByKey(k));
+}
+const entryCount = (key) => { const st = stationByKey(key); return st ? entryImageKeys(st).length : 0; };
+/** Eintraege, die ein Bild verwenden. */
+const usageOf = (imageKey) => workingStations.filter(st => entryImageKeys(st).includes(imageKey));
 
 /** Bloecke aller Eintraege - sichtbar ist nur der geoeffnete. */
 function renderStationList(){
@@ -257,14 +284,15 @@ function renderStationList(){
   const dis = readOnly ? " disabled" : "";
   stationList.innerHTML = workingStations.map((st, index) => {
     const kind = kindOf(st), K = KINDS[kind];
+    const key = escapeHtml(st.key);
     return `
-    <li class="station-card kind-${kind}" data-key="${escapeHtml(st.key)}" id="station-${escapeHtml(st.key)}" tabindex="-1"${st.key === openStationKey ? "" : " hidden"}>
+    <li class="station-card kind-${kind}" data-key="${key}" id="station-${key}" tabindex="-1"${st.key === openStationKey ? "" : " hidden"}>
       <div class="station-head">
         <span class="station-pos" aria-hidden="true">${index + 1}</span>
         <span class="station-kind" title="${K.label}" aria-label="${K.label}">${K.icon}</span>
         <input type="text" class="station-edit-name" value="${escapeHtml(st.name)}" maxlength="80" aria-label="Name von Eintrag ${index + 1}"${dis}>
         ${st.key === favoriteKey ? `<span class="station-fav-badge" title="Favorit – beim Öffnen der Reise gleich offen">★ Favorit</span>` : ""}
-        <button type="button" class="btn btn-icon write-only" data-action="remove-station" aria-label="Eintrag ${index + 1} entfernen" title="Eintrag entfernen – seine Bilder kommen zu den allgemeinen Bildern">✕</button>
+        <button type="button" class="btn btn-icon write-only" data-action="remove-station" aria-label="Eintrag ${index + 1} entfernen" title="Eintrag entfernen – die Bilder bleiben in der Bildverwaltung">✕</button>
       </div>
       ${hasDates(kind) ? `
       <div class="station-dates">
@@ -272,21 +300,14 @@ function renderStationList(){
         <label class="station-date"><span>bis</span><input type="date" class="station-edit-to" value="${escapeHtml(st.dateTo)}"${dis}></label>
         <input type="text" class="station-edit-note station-note" value="${escapeHtml(st.note)}" maxlength="60" aria-label="Notiz zu Eintrag ${index + 1}" placeholder="Notiz"${dis}${readOnly && !st.note ? " hidden" : ""}>
       </div>` : ""}
-      ${kind === "overview" ? `<div class="overview-summary" data-overview="${escapeHtml(st.key)}"></div>` : ""}
-      ${kind === "map" ? `<div class="station-map" data-map="${escapeHtml(st.key)}"></div>` : ""}
-      <label class="station-report-label"${readOnly && !st.report ? " hidden" : ""}>
-        <span>${K.textLabel}</span>
-        <textarea class="station-report" rows="${kind === "report" ? 12 : 4}" maxlength="20000" placeholder="${K.placeholder}"${dis}>${escapeHtml(st.report || "")}</textarea>
-      </label>
-      <div class="image-area" data-station="${escapeHtml(st.key)}"></div>
+      ${kind === "overview" ? `<div class="overview-summary" data-overview="${key}"></div>` : ""}
+      ${kind === "map" ? `<div class="station-map" data-map="${key}"></div>` : ""}
+      ${kind === "slideshow" ? `<div class="show-area" data-show="${key}"></div>` : `<div class="entry-blocks" data-blocks="${key}"></div>`}
+      <div class="entry-preview" data-preview="${key}" hidden></div>
       <div class="station-tools">
-        <label class="btn btn-secondary btn-small write-only station-upload">📷 Bilder hochladen
-          <input type="file" class="station-image-input" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" multiple hidden>
-        </label>
-        <button type="button" class="btn btn-secondary btn-small write-only" data-action="station-draw">🎨 Zeichnen</button>
-        <button type="button" class="btn btn-secondary btn-small write-only" data-action="new-folder" data-station="${escapeHtml(st.key)}" title="Ordner für die Bilder dieses Eintrags anlegen">📁 Ordner</button>
-        <button type="button" class="btn btn-secondary btn-small" data-action="station-slides" title="Bilder dieses Eintrags als Dia-Show">▶ Dia-Show</button>
-        <button type="button" class="btn btn-ghost btn-small station-back" data-action="station-back" title="Block schliessen und zurück zur Liste – zur nächsten Dia-Show">↑ Zur Liste</button>
+        <button type="button" class="btn btn-primary btn-small write-only" data-action="save" data-save data-label="💾 Speichern" title="Ganze Reise speichern – du bleibst hier">💾 Speichern</button>
+        ${kind !== "slideshow" ? `<button type="button" class="btn btn-ghost btn-small write-only" data-action="preview" aria-pressed="false" title="So sieht der Inhalt beim Ansehen aus">👁 Vorschau</button>` : ""}
+        <button type="button" class="btn btn-ghost btn-small station-back" data-action="station-back" title="Block schliessen und zurück zur Liste">↑ Zur Liste</button>
       </div>
     </li>`;
   }).join("");
@@ -297,11 +318,160 @@ function renderStationList(){
     maps.set(st.key, Karte.create(el, {
       data: st.mapData || {},
       editable: !readOnly,
-      onChange: (data) => { st.mapData = data; dirty = true; renderStationIndex(); }
+      onChange: (data) => { st.mapData = data; setDirty(true); renderStationIndex(); }
     }));
   });
-  document.getElementById("allStationsSlideBtn").hidden = workingStations.length === 0;
-  renderImageList();     // zeichnet auch die Liste und die Uebersicht
+  workingStations.forEach(renderEntryContent);
+  renderStationIndex();
+  renderHero();
+}
+
+/* ---- Inhalt: Text- und Bildbloecke ---- */
+/** Text in Absaetze (Leerzeile) und Zeilenumbrueche. */
+function textHtml(t){
+  return String(t || "").split(/\n\s*\n/).map(p => p.trim()).filter(Boolean)
+    .map(p => `<p>${escapeHtml(p).replace(/\n/g, "<br>")}</p>`).join("");
+}
+
+/** Ansicht: Absaetze und Bilder - links/rechts umflossen oder ganze Breite. */
+function blocksViewHtml(blocks){
+  const html = blocks.map(b => {
+    if(b.type === "text") return textHtml(b.text);
+    const img = imageByKey(b.imageKey);
+    if(!img) return "";
+    return `<figure class="entry-figure align-${b.align}">
+      <img src="${escapeHtml(imgSrc(img))}" alt="${escapeHtml(b.caption || img.name)}" loading="lazy" data-zoom="${escapeHtml(img.key)}" title="Klick: vergrössern">
+      ${b.caption ? `<figcaption>${escapeHtml(b.caption)}</figcaption>` : ""}</figure>`;
+  }).join("");
+  return html ? `<div class="entry-content">${html}<div class="entry-clear"></div></div>` : "";
+}
+
+function blocksEditHtml(st){
+  const n = st.blocks.length;
+  const tools = (i) => `
+    <div class="block-tools">
+      <button type="button" class="btn btn-ghost btn-small" data-block-add="text" title="Textabschnitt darunter einfügen">＋ Text</button>
+      <button type="button" class="btn btn-ghost btn-small" data-block-add="image" title="Bild aus der Bildverwaltung darunter einfügen">＋ Bild</button>
+      <span class="block-tools-gap"></span>
+      <button type="button" class="btn btn-icon" data-block-move="-1" aria-label="Block ${i + 1} nach oben"${i === 0 ? " disabled" : ""}>↑</button>
+      <button type="button" class="btn btn-icon" data-block-move="1" aria-label="Block ${i + 1} nach unten"${i === n - 1 ? " disabled" : ""}>↓</button>
+      <button type="button" class="btn btn-icon" data-block-remove aria-label="Block ${i + 1} entfernen">✕</button>
+    </div>`;
+  const items = st.blocks.map((b, i) => {
+    if(b.type === "text"){
+      const rows = Math.min(18, Math.max(3, (b.text.match(/\n/g) || []).length + 2));
+      return `
+      <li class="block block-text" data-block="${b.key}">
+        <textarea class="block-text-input" rows="${rows}" maxlength="20000" placeholder="${escapeHtml(i === 0 && KINDS[kindOf(st)].hint ? KINDS[kindOf(st)].hint : "Text … (Leerzeile = neuer Absatz)")}" aria-label="Textabschnitt ${i + 1}">${escapeHtml(b.text)}</textarea>
+        ${tools(i)}
+      </li>`;
+    }
+    const img = imageByKey(b.imageKey);
+    return `
+      <li class="block block-image align-${b.align}" data-block="${b.key}">
+        <div class="block-image-main">
+          <button type="button" class="block-image-pick" data-block-action="replace" title="Anderes Bild aus der Bildverwaltung wählen">
+            ${img ? `<img src="${escapeHtml(imgSrc(img))}" alt="${escapeHtml(img.name)}" loading="lazy">` : `<span class="block-image-missing">Bild fehlt</span>`}
+          </button>
+          <div class="block-image-opts">
+            <label class="block-field"><span>Position</span>
+              <select class="block-align">${Object.entries(ALIGNS).map(([v, l]) => `<option value="${v}"${v === b.align ? " selected" : ""}>${l}</option>`).join("")}</select>
+            </label>
+            <label class="block-field"><span>Bildlegende</span>
+              <input type="text" class="block-caption" value="${escapeHtml(b.caption)}" maxlength="200" placeholder="optional">
+            </label>
+            <small class="block-image-name">${img ? escapeHtml(img.name) : ""}</small>
+          </div>
+        </div>
+        ${tools(i)}
+      </li>`;
+  }).join("");
+  return `
+    <ol class="block-list">${items}</ol>
+    <div class="block-add">
+      <button type="button" class="btn btn-secondary btn-small" data-block-add="text" data-block-end>＋ Textabschnitt</button>
+      <button type="button" class="btn btn-secondary btn-small" data-block-add="image" data-block-end>＋ Bild aus der Bildverwaltung</button>
+    </div>`;
+}
+
+/** Inhalt eines Eintrags zeichnen (Bloecke bzw. Diashow). */
+function renderEntryContent(st){
+  if(kindOf(st) === "slideshow"){ renderShow(st); return; }
+  const el = stationList.querySelector(`.entry-blocks[data-blocks="${CSS.escape(st.key)}"]`);
+  if(!el) return;
+  if(readOnly){
+    el.innerHTML = blocksViewHtml(st.blocks);
+    el.hidden = !el.innerHTML;
+    return;
+  }
+  // Leerer Eintrag: gleich ein Textabschnitt zum Losschreiben (Karte: Text ist freiwillig)
+  if(!st.blocks.length && kindOf(st) !== "map") st.blocks.push({ key: makeId(), type: "text", text: "" });
+  el.hidden = false;
+  el.innerHTML = blocksEditHtml(st);
+  const preview = stationList.querySelector(`.entry-preview[data-preview="${CSS.escape(st.key)}"]`);
+  if(preview && !preview.hidden) renderPreview(st);
+}
+
+function renderPreview(st){
+  const el = stationList.querySelector(`.entry-preview[data-preview="${CSS.escape(st.key)}"]`);
+  if(el) el.innerHTML = `<p class="entry-preview-label">Vorschau</p>${blocksViewHtml(st.blocks) || `<p class="empty-state empty-state-small">Noch kein Inhalt.</p>`}`;
+}
+
+/* ---- Diashow ---- */
+function renderShow(st){
+  const el = stationList.querySelector(`.show-area[data-show="${CSS.escape(st.key)}"]`);
+  if(!el) return;
+  const sh = st.show;
+  const shown = sh.slides.filter(s => imageByKey(s.imageKey));
+  const summary = `${shown.length} ${shown.length === 1 ? "Bild" : "Bilder"} · ${EFFECTS[sh.effect]} · ${sh.duration} s je Bild`;
+  if(readOnly){
+    el.innerHTML = shown.length ? `
+      <div class="show-view">
+        <button type="button" class="btn btn-primary show-play" data-show-action="play">▶ Dia-Show abspielen</button>
+        <span class="show-summary">${escapeHtml(summary)}</span>
+      </div>
+      <ol class="show-strip is-readonly">${shown.map((s, i) => {
+        const img = imageByKey(s.imageKey);
+        return `<li class="show-slide"><span class="show-nr">${i + 1}</span><img src="${escapeHtml(imgSrc(img))}" alt="${escapeHtml(img.name)}" loading="lazy" data-zoom="${escapeHtml(img.key)}"></li>`;
+      }).join("")}</ol>`
+      : `<p class="empty-state empty-state-small">Diese Diashow hat noch keine Bilder.</p>`;
+    return;
+  }
+  const effectOptions = (sel, withDefault) => (withDefault ? `<option value="">Standard (${EFFECTS[sh.effect]})</option>` : "")
+    + Object.entries(EFFECTS).map(([v, l]) => `<option value="${v}"${v === sel ? " selected" : ""}>${l}</option>`).join("");
+  const n = sh.slides.length;
+  el.innerHTML = `
+    <div class="show-settings">
+      <label class="field"><span>Übergang (Standard)</span><select class="show-effect">${effectOptions(sh.effect, false)}</select></label>
+      <label class="field"><span>Anzeige je Bild (Sekunden)</span><input type="number" class="show-duration" min="1" max="600" step="1" value="${sh.duration}" inputmode="numeric"></label>
+      <label class="field"><span>Dauer des Übergangs (Sekunden)</span><input type="number" class="show-transition" min="0" max="10" step="0.5" value="${sh.transition}" inputmode="decimal"></label>
+    </div>
+    <ol class="show-strip" aria-label="Bilder der Diashow – ziehen ordnet neu">${sh.slides.map((s, i) => {
+      const img = imageByKey(s.imageKey);
+      return `
+      <li class="show-slide" data-slide="${s.key}" draggable="true" title="Ziehen: neu anordnen">
+        <span class="show-nr">${i + 1}</span>
+        ${img ? `<img src="${escapeHtml(imgSrc(img))}" alt="${escapeHtml(img.name)}" loading="lazy" draggable="false">` : `<span class="block-image-missing">Bild fehlt</span>`}
+        <select class="slide-effect" aria-label="Übergang zu Bild ${i + 1}">${effectOptions(s.effect, true)}</select>
+        <span class="show-slide-tools">
+          <button type="button" class="btn btn-icon" data-slide-move="-1" aria-label="Bild ${i + 1} nach vorne"${i === 0 ? " disabled" : ""}>←</button>
+          <button type="button" class="btn btn-icon" data-slide-move="1" aria-label="Bild ${i + 1} nach hinten"${i === n - 1 ? " disabled" : ""}>→</button>
+          <button type="button" class="btn btn-icon" data-slide-remove aria-label="Bild ${i + 1} aus der Diashow nehmen">✕</button>
+        </span>
+      </li>`;
+    }).join("") || `<li class="empty-state empty-state-small">Noch keine Bilder – „Bilder auswählen“ holt sie aus der Bildverwaltung.</li>`}</ol>
+    <div class="show-actions">
+      <button type="button" class="btn btn-secondary btn-small" data-show-action="pick">＋ Bilder auswählen</button>
+      <button type="button" class="btn btn-secondary btn-small" data-show-action="play"${shown.length ? "" : " disabled"}>▶ Abspielen</button>
+      <span class="show-summary">${escapeHtml(summary)}</span>
+    </div>`;
+}
+
+function playShow(st){
+  const sh = st.show;
+  const slides = sh.slides.map(s => ({ img: imageByKey(s.imageKey), effect: s.effect })).filter(x => x.img)
+    .map(x => ({ src: imgSrc(x.img), name: x.img.name, effect: x.effect || undefined }));
+  if(!Diashow.play(slides, sh)) showStatus(`„${st.name}“ hat noch keine Bilder.`, "info");
 }
 
 /** Spalten 3/4 eines Listeneintrags: von/bis bzw. Kurzinfo des Typs. */
@@ -311,7 +481,10 @@ function indexInfo(st){
     return `<span class="station-index-date"><small>von</small> ${st.dateFrom ? fmtDate(st.dateFrom) : "–"}</span>
             <span class="station-index-date"><small>bis</small> ${st.dateTo ? fmtDate(st.dateTo) : "–"}</span>`;
   }
-  const info = kind === "report" ? "ohne Datum" : kind === "map" ? `${(st.mapData?.places || []).length} Ort(e)${st.mapData?.route !== false && (st.mapData?.places || []).length > 1 ? " · Route" : ""}`
+  const n = entryCount(st.key);
+  const info = kind === "report" ? "ohne Datum"
+    : kind === "map" ? `${(st.mapData?.places || []).length} Ort(e)${st.mapData?.route !== false && (st.mapData?.places || []).length > 1 ? " · Route" : ""}`
+    : kind === "slideshow" ? `${n} ${n === 1 ? "Bild" : "Bilder"} · ${EFFECTS[st.show.effect]}`
     : "Zusammenfassung der Reise";
   return `<span class="station-index-info">${KINDS[kind].label} · ${escapeHtml(info)}</span>`;
 }
@@ -428,11 +601,11 @@ function moveStation(key, delta){
   stationIndexEl.querySelector(`button[data-move="${delta}"][data-key="${CSS.escape(key)}"]:not(:disabled)`)?.focus();
 }
 
-function stationsReordered(list, focusKey){
+function stationsReordered(list){
   workingStations = list;
   renderStationList();
   if(!tripId || workingStations.some(st => !st.id)){
-    dirty = true;
+    setDirty(true);
     showStatus("Reihenfolge geändert – wird mit „Speichern“ gesichert.", "info");
     return;
   }
@@ -552,7 +725,7 @@ document.getElementById("daysToStationsBtn").addEventListener("click", async () 
       }
     }else{
       workingStations.push(freshStation(day));
-      dirty = true;
+      setDirty(true);
     }
   }
   btn.disabled = false;
@@ -560,13 +733,20 @@ document.getElementById("daysToStationsBtn").addEventListener("click", async () 
   showStatus(`${missing.length} Station(en) angelegt – mit „Öffnen“ in der Liste kommst du zu jedem Tag.`, "success");
 });
 
+/* Eingaben in einem Block: Name, Datum, Notiz, Textabschnitte, Bildlegende, Diashow-Einstellungen */
+const blockOf = (st, el) => { const li = el.closest("[data-block]"); return li ? st.blocks.find(b => b.key === li.dataset.block) || null : null; };
+const slideOf = (st, el) => { const li = el.closest("[data-slide]"); return li ? st.show.slides.find(s => s.key === li.dataset.slide) || null : null; };
+
 stationList.addEventListener("input", (e) => {
   const st = stationByKey(e.target.closest("li.station-card")?.dataset.key);
   if(!st) return;
   const cl = e.target.classList;
   if(cl.contains("station-edit-name")) st.name = e.target.value;
   if(cl.contains("station-edit-note")) st.note = e.target.value;
-  if(cl.contains("station-report")) st.report = e.target.value;
+  if(cl.contains("block-text-input")){ const b = blockOf(st, e.target); if(b) b.text = e.target.value; }
+  if(cl.contains("block-caption")){ const b = blockOf(st, e.target); if(b) b.caption = e.target.value; }
+  if(cl.contains("show-duration")) st.show.duration = Math.min(600, Math.max(1, Number(e.target.value) || 6));
+  if(cl.contains("show-transition")) st.show.transition = Math.min(10, Math.max(0, Number(e.target.value) || 0));
   if(cl.contains("station-edit-from")){
     st.dateFrom = e.target.value;
     // "bis" folgt, solange es leer ist oder davor laege
@@ -579,16 +759,188 @@ stationList.addEventListener("input", (e) => {
   if(cl.contains("station-edit-name") || cl.contains("station-edit-from") || cl.contains("station-edit-to")){ renderStationIndex(); updateDaysButton(); }
 });
 
-stationList.addEventListener("click", (e) => {
+stationList.addEventListener("change", (e) => {
+  const st = stationByKey(e.target.closest("li.station-card")?.dataset.key);
+  if(!st) return;
+  const cl = e.target.classList;
+  if(cl.contains("block-align")){
+    const b = blockOf(st, e.target);
+    if(!b) return;
+    b.align = ALIGNS[e.target.value] ? e.target.value : "full";
+    const li = e.target.closest("[data-block]");
+    li.className = `block block-image align-${b.align}`;
+    setDirty(true);
+  }else if(cl.contains("show-effect")){
+    st.show.effect = EFFECTS[e.target.value] ? e.target.value : "fade";
+    setDirty(true);
+    renderShow(st);
+    renderStationIndex();
+    stationList.querySelector(`.show-area[data-show="${CSS.escape(st.key)}"] .show-effect`)?.focus();
+  }else if(cl.contains("slide-effect")){
+    const s = slideOf(st, e.target);
+    if(s){ s.effect = EFFECTS[e.target.value] ? e.target.value : ""; setDirty(true); }
+  }
+});
+
+/** Bilder aus der Bildverwaltung als Bildbloecke einfuegen (nach Block `afterIndex`, -1 = am Ende). */
+async function insertImageBlocks(st, afterIndex){
+  const keys = await Picker.open({ multiple: true, title: `Bild(er) in „${st.name || KINDS[kindOf(st)].label}“ einfügen` });
+  if(!keys || !keys.length) return;
+  const blocks = keys.map(k => ({ key: makeId(), type: "image", imageKey: k, align: keys.length === 1 ? "right" : "full", caption: "" }));
+  const at = afterIndex < 0 ? st.blocks.length : afterIndex + 1;
+  st.blocks.splice(at, 0, ...blocks);
+  setDirty(true);
+  renderEntryContent(st);
+  renderStationIndex();
+  renderLibrary();
+  stationList.querySelector(`[data-block="${CSS.escape(blocks[0].key)}"] .block-align`)?.focus();
+}
+
+stationList.addEventListener("click", async (e) => {
   const entry = e.target.closest("button[data-open-entry]");
   if(entry){ openStation(entry.dataset.openEntry); return; }
+  const zoom = e.target.closest("img[data-zoom]");
+  if(zoom){ openImageLightbox(zoom.dataset.zoom); return; }
   const card = e.target.closest("li.station-card");
   const st = card && stationByKey(card.dataset.key);
   if(!st) return;
-  if(e.target.closest('button[data-action="remove-station"]') && !readOnly) removeStation(st);
-  else if(e.target.closest('button[data-action="station-draw"]') && !readOnly) drawNewImage(st.key, null);
-  else if(e.target.closest('button[data-action="station-slides"]')) playStation(st);
-  else if(e.target.closest('button[data-action="station-back"]')) backToPositions(st);
+  if(e.target.closest('button[data-action="station-back"]')){ backToPositions(st); return; }
+  if(e.target.closest('[data-show-action="play"]')){ playShow(st); return; }
+  if(readOnly) return;
+  if(e.target.closest('button[data-action="save"]')){ saveTrip(e.target.closest("button")); return; }
+  if(e.target.closest('button[data-action="remove-station"]')){ removeStation(st); return; }
+  const prev = e.target.closest('button[data-action="preview"]');
+  if(prev){
+    const el = card.querySelector(".entry-preview");
+    el.hidden = !el.hidden;
+    prev.setAttribute("aria-pressed", String(!el.hidden));
+    prev.classList.toggle("is-on", !el.hidden);
+    if(!el.hidden) renderPreview(st);
+    return;
+  }
+
+  // Textabschnitte und Bildbloecke
+  const add = e.target.closest("button[data-block-add]");
+  if(add){
+    const b = add.hasAttribute("data-block-end") ? null : blockOf(st, add);
+    const index = b ? st.blocks.indexOf(b) : -1;
+    if(add.dataset.blockAdd === "image"){ insertImageBlocks(st, index); return; }
+    const nb = { key: makeId(), type: "text", text: "" };
+    st.blocks.splice(index < 0 ? st.blocks.length : index + 1, 0, nb);
+    setDirty(true);
+    renderEntryContent(st);
+    stationList.querySelector(`[data-block="${CSS.escape(nb.key)}"] textarea`)?.focus();
+    return;
+  }
+  const mvBlock = e.target.closest("button[data-block-move]");
+  if(mvBlock){
+    const b = blockOf(st, mvBlock);
+    const i = st.blocks.indexOf(b), j = i + Number(mvBlock.dataset.blockMove);
+    if(i < 0 || j < 0 || j >= st.blocks.length) return;
+    [st.blocks[i], st.blocks[j]] = [st.blocks[j], st.blocks[i]];
+    setDirty(true);
+    renderEntryContent(st);
+    stationList.querySelector(`[data-block="${CSS.escape(b.key)}"] [data-block-move="${mvBlock.dataset.blockMove}"]:not(:disabled)`)?.focus();
+    return;
+  }
+  const rmBlock = e.target.closest("button[data-block-remove]");
+  if(rmBlock){
+    const b = blockOf(st, rmBlock);
+    if(!b) return;
+    if(b.type === "text" && b.text.trim() && !window.confirm("Diesen Textabschnitt entfernen?")) return;
+    st.blocks = st.blocks.filter(x => x !== b);
+    setDirty(true);
+    renderEntryContent(st);
+    renderStationIndex();
+    renderLibrary();
+    return;
+  }
+  const replace = e.target.closest('[data-block-action="replace"]');
+  if(replace){
+    const b = blockOf(st, replace);
+    if(!b) return;
+    const keys = await Picker.open({ multiple: false, title: "Anderes Bild wählen", selected: imageByKey(b.imageKey) ? [b.imageKey] : [] });
+    if(!keys || !keys[0]) return;
+    b.imageKey = keys[0];
+    setDirty(true);
+    renderEntryContent(st);
+    renderLibrary();
+    return;
+  }
+
+  // Diashow
+  if(e.target.closest('[data-show-action="pick"]')){
+    const keys = await Picker.open({ multiple: true, title: `Bilder für „${st.name || "Diashow"}“` });
+    if(!keys || !keys.length) return;
+    st.show.slides.push(...keys.map(k => ({ key: makeId(), imageKey: k, effect: "" })));
+    setDirty(true);
+    renderShow(st);
+    renderStationIndex();
+    renderLibrary();
+    return;
+  }
+  const mvSlide = e.target.closest("button[data-slide-move]");
+  if(mvSlide){
+    const s = slideOf(st, mvSlide);
+    const i = st.show.slides.indexOf(s), j = i + Number(mvSlide.dataset.slideMove);
+    if(i < 0 || j < 0 || j >= st.show.slides.length) return;
+    [st.show.slides[i], st.show.slides[j]] = [st.show.slides[j], st.show.slides[i]];
+    setDirty(true);
+    renderShow(st);
+    stationList.querySelector(`[data-slide="${CSS.escape(s.key)}"] [data-slide-move="${mvSlide.dataset.slideMove}"]:not(:disabled)`)?.focus();
+    return;
+  }
+  const rmSlide = e.target.closest("button[data-slide-remove]");
+  if(rmSlide){
+    const s = slideOf(st, rmSlide);
+    st.show.slides = st.show.slides.filter(x => x !== s);
+    setDirty(true);
+    renderShow(st);
+    renderStationIndex();
+    renderLibrary();
+  }
+});
+
+/* Bilder einer Diashow per Ziehen neu ordnen */
+let slideDrag = null;      // { st, key }
+stationList.addEventListener("dragstart", (e) => {
+  const li = e.target.closest?.("li[data-slide]");
+  if(!li || readOnly) return;
+  const st = stationByKey(li.closest("li.station-card").dataset.key);
+  slideDrag = { st, key: li.dataset.slide };
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData("text/plain", "");
+  requestAnimationFrame(() => li.classList.add("is-dragging"));
+});
+stationList.addEventListener("dragover", (e) => {
+  if(!slideDrag) return;
+  const li = e.target.closest("li[data-slide]");
+  if(!li) return;
+  e.preventDefault();
+  const r = li.getBoundingClientRect();
+  stationList.querySelectorAll(".is-drop-before, .is-drop-after").forEach(x => x.classList.remove("is-drop-before", "is-drop-after"));
+  li.classList.add(e.clientX > r.left + r.width / 2 ? "is-drop-after" : "is-drop-before");
+});
+stationList.addEventListener("drop", (e) => {
+  if(!slideDrag) return;
+  const li = e.target.closest("li[data-slide]");
+  if(!li) return;
+  e.preventDefault();
+  const { st, key } = slideDrag;
+  const moving = st.show.slides.find(s => s.key === key);
+  const list = st.show.slides.filter(s => s !== moving);
+  let to = list.findIndex(s => s.key === li.dataset.slide);
+  if(to < 0 || !moving) return;
+  if(li.classList.contains("is-drop-after")) to++;
+  list.splice(to, 0, moving);
+  st.show.slides = list;
+  slideDrag = null;
+  setDirty(true);
+  renderShow(st);
+});
+stationList.addEventListener("dragend", () => {
+  slideDrag = null;
+  stationList.querySelectorAll(".is-dragging, .is-drop-before, .is-drop-after").forEach(x => x.classList.remove("is-dragging", "is-drop-before", "is-drop-after"));
 });
 
 /** Block schliessen, zurueck zur Liste - die Zeile dieses Eintrags bekommt den Fokus. */
@@ -599,35 +951,21 @@ function backToPositions(st){
   if(st) wrap.querySelector(`button[data-open="${CSS.escape(st.key)}"]`)?.focus({ preventScroll: true });
 }
 
-stationList.addEventListener("change", (e) => {
-  if(!e.target.classList.contains("station-image-input")) return;
-  addImageFiles(e.target.files, e.target.closest("li.station-card").dataset.key, null);
-  e.target.value = "";
-});
-
-/** Eintrag entfernen: gespeicherte sofort (mit Rueckfrage), Bilder werden allgemein. */
+/** Eintrag entfernen: gespeicherte sofort (mit Rueckfrage). Die Bilder bleiben in der Bildverwaltung. */
 function removeStation(st){
-  const imgs = workingImages.filter(i => i.stationKey === st.key);
-  const note = imgs.length ? `\nSeine ${imgs.length} Bild(er) kommen zu den allgemeinen Bildern.` : "";
-  const toGeneral = () => {
-    imgs.forEach(i => { i.stationKey = null; i.folderKey = null; });
-    workingFolders = workingFolders.filter(f => f.stationKey !== st.key);
-    if(favoriteKey === st.key) favoriteKey = null;
-  };
-  if(!st.id || !tripId){
+  const drop = () => {
     workingStations = workingStations.filter(x => x !== st);
-    toGeneral();
+    if(favoriteKey === st.key) favoriteKey = null;
     renderStationList();
-    return;
-  }
-  if(!window.confirm(`„${st.name}“ entfernen?${note}`)) return;
+    renderLibrary();
+  };
+  if(!st.id || !tripId){ drop(); return; }
+  if(!window.confirm(`„${st.name}“ entfernen?\nDie Bilder bleiben in der Bildverwaltung.`)) return;
   const job = uploadQueue.then(async () => {
     try{
       await API.del(`/stations/${enc(st.id)}`);
-      workingStations = workingStations.filter(x => x !== st);
-      toGeneral();
-      renderStationList();
-      showStatus(`„${st.name}“ entfernt.${imgs.length ? " Seine Bilder sind jetzt allgemeine Bilder." : ""}`, "success");
+      drop();
+      showStatus(`„${st.name}“ entfernt.`, "success");
     }catch(err){
       showStatus(`Eintrag konnte nicht entfernt werden: ${err.message}`, "error");
     }
@@ -640,12 +978,12 @@ const stationKindInput = document.getElementById("stationKindInput");
 function updateAddRow(){
   const dated = hasDates(stationKindInput.value);
   document.querySelectorAll(".station-add-date").forEach(el => { el.hidden = !dated; });
-  stationNameInput.placeholder = `Name – z. B. ${{ station: "Florenz", overview: "Reiseübersicht", report: "Reisebericht", map: "Route durch die Toskana" }[stationKindInput.value]}`;
+  stationNameInput.placeholder = `Name – z. B. ${{ station: "Florenz", overview: "Reiseübersicht", report: "Reisebericht", map: "Route durch die Toskana", slideshow: "Die schönsten Bilder" }[stationKindInput.value]}`;
 }
 stationKindInput.addEventListener("change", updateAddRow);
 
 /** Eingetippten Eintrag uebernehmen - bei einer gespeicherten Reise sofort auf dem Server.
-    Ohne Namen bekommen Uebersicht, Bericht und Karte den Namen ihres Typs - aber nur mit
+    Ohne Namen bekommen alle Typen ausser Station den Namen ihres Typs - aber nur mit
     "Hinzufügen" (explicit), nicht beim Speichern der Reise. */
 async function takePendingStation(explicit = false){
   const kind = stationKindInput.value;
@@ -673,7 +1011,7 @@ async function takePendingStation(explicit = false){
     }
   }else{
     st = freshStation({ kind, name, dateFrom, dateTo });
-    dirty = true;
+    setDirty(true);
   }
   workingStations.push(st);
   openStationKey = st.key;
@@ -696,20 +1034,44 @@ document.getElementById("addStationBtn").addEventListener("click", async () => {
   if(await takePendingStation(true)) stationNameInput.focus();
 }));
 
-/* ---- Bilder-Ordner (je Eintrag bzw. bei den allgemeinen Bildern) - sofort gespeichert ---- */
+/* =========================================================================
+   Bildverwaltung: alle Bilder der Reise, in Ordnern mit Unterordnern.
+   Nur beim Bearbeiten sichtbar. Eintraege und Diashows waehlen ihre Bilder
+   von hier (Auswahlfenster). Hochladen, Zeichnen, Ordner, Verschieben und
+   Loeschen gelten sofort.
+   ========================================================================= */
+const libraryBlock = document.getElementById("libraryBlock");
+const imagesArea = imageListEl;          // Bilder und Ordner der Bildverwaltung
 const folderByKey = (key) => workingFolders.find(f => f.key === key) || null;
-const foldersOf = (sk) => workingFolders.filter(f => (f.stationKey || null) === (sk || null));
-const closedFolders = new Set();     // zugeklappte Ordner (nur Anzeige)
+const childFolders = (pk) => workingFolders.filter(f => (f.parentKey || null) === (pk || null));
+const closedFolders = new Set();         // zugeklappte Ordner (nur Anzeige)
+/** "Neuseeland / Nordinsel" */
+function folderPath(f){
+  const names = [];
+  for(let cur = f, guard = 0; cur && guard < 50; cur = folderByKey(cur.parentKey), guard++) names.unshift(cur.name);
+  return names.join(" / ");
+}
+/** Alle Ordner in Baum-Reihenfolge mit Tiefe. */
+function folderTree(pk = null, depth = 0, out = []){
+  childFolders(pk).forEach(f => { out.push({ f, depth }); folderTree(f.key, depth + 1, out); });
+  return out;
+}
+/** Liegt Ordner `key` in (oder ist) Ordner `ancestor`? */
+function isInside(key, ancestor){
+  for(let cur = folderByKey(key), guard = 0; cur && guard < 50; cur = folderByKey(cur.parentKey), guard++) if(cur.key === ancestor) return true;
+  return false;
+}
 
-async function createFolder(sk){
+async function createFolder(parentKey){
   if(readOnly) return;
-  const st = sk ? stationByKey(sk) : null;
-  if(!tripId || (st && !st.id)){ showStatus("Bitte die Reise zuerst speichern – dann lassen sich Ordner anlegen.", "info"); return; }
-  const name = (window.prompt("Name des neuen Ordners:", "Neuer Ordner") || "").trim();
+  if(!tripId){ showStatus("Bitte die Reise zuerst speichern – dann lassen sich Ordner anlegen.", "info"); return; }
+  const parent = parentKey ? folderByKey(parentKey) : null;
+  const name = (window.prompt(parent ? `Name des Unterordners in „${parent.name}“:` : "Name des neuen Ordners:", "Neuer Ordner") || "").trim();
   if(!name) return;
   try{
-    const saved = await API.post(`/trips/${enc(tripId)}/folders`, { stationId: st ? st.id : null, name });
-    workingFolders.push({ key: saved.id, id: saved.id, stationKey: sk || null, name: saved.name });
+    const saved = await API.post(`/trips/${enc(tripId)}/folders`, { parentId: parent ? parent.id : null, name });
+    workingFolders.push({ key: saved.id, id: saved.id, parentKey: parent ? parent.key : null, name: saved.name });
+    if(parent) closedFolders.delete(parent.key);
     renderImageList();
     showStatus(`Ordner „${saved.name}“ angelegt – Bilder per Ziehen oder Menü ⋯ hineinlegen.`, "success");
   }catch(err){
@@ -730,12 +1092,31 @@ async function renameFolder(f){
   }
 }
 
+/** Ordner in einen anderen Ordner (oder auf die oberste Ebene) verschieben - sofort. */
+async function moveFolder(f, parentKey){
+  if((f.parentKey || null) === (parentKey || null) || (parentKey && isInside(parentKey, f.key))) return;
+  const parent = parentKey ? folderByKey(parentKey) : null;
+  try{
+    await API.put(`/folders/${enc(f.id)}`, { parentId: parent ? parent.id : null });
+    f.parentKey = parent ? parent.key : null;
+    if(parent) closedFolders.delete(parent.key);
+    renderImageList();
+    showStatus(`Ordner „${f.name}“ liegt jetzt ${parent ? `in „${parent.name}“` : "auf der obersten Ebene"}.`, "success");
+  }catch(err){
+    showStatus(`Ordner konnte nicht verschoben werden: ${err.message}`, "error");
+  }
+}
+
 async function removeFolder(f){
   const n = workingImages.filter(i => i.folderKey === f.key).length;
-  if(!window.confirm(`Ordner „${f.name}“ entfernen?${n ? `\nSeine ${n} Bild(er) bleiben erhalten (ohne Ordner).` : ""}`)) return;
+  const subs = childFolders(f.key).length;
+  const parent = f.parentKey ? folderByKey(f.parentKey) : null;
+  const where = parent ? `in „${parent.name}“` : "eine Ebene höher";
+  if(!window.confirm(`Ordner „${f.name}“ entfernen?${n || subs ? `\nSeine ${n} Bild(er)${subs ? ` und ${subs} Unterordner` : ""} kommen ${where} – nichts wird gelöscht.` : ""}`)) return;
   try{
     await API.del(`/folders/${enc(f.id)}`);
-    workingImages.forEach(i => { if(i.folderKey === f.key) i.folderKey = null; });
+    workingImages.forEach(i => { if(i.folderKey === f.key) i.folderKey = f.parentKey || null; });
+    childFolders(f.key).forEach(c => { c.parentKey = f.parentKey || null; });
     workingFolders = workingFolders.filter(x => x !== f);
     renderImageList();
     showStatus(`Ordner „${f.name}“ entfernt.`, "success");
@@ -744,78 +1125,68 @@ async function removeFolder(f){
   }
 }
 
-tripForm.addEventListener("click", (e) => {
-  const nf = e.target.closest('button[data-action="new-folder"]');
-  if(nf){ createFolder(nf.dataset.station || null); return; }
-  const head = e.target.closest(".image-folder");
-  if(!head) return;
-  const f = folderByKey(head.dataset.folderKey);
+libraryBlock.addEventListener("click", (e) => {
+  if(readOnly) return;
+  if(e.target.closest('button[data-action="new-folder"]')){ createFolder(null); return; }
+  if(e.target.closest('button[data-action="library-draw"]')){ drawNewImage(null); return; }
+  const section = e.target.closest(".image-folder");
+  const f = section && folderByKey(section.dataset.folderKey);
   if(!f) return;
-  if(e.target.closest('[data-folder-action="toggle"]')){
+  const action = e.target.closest("[data-folder-action]")?.dataset.folderAction;
+  if(action === "toggle"){
     if(closedFolders.has(f.key)) closedFolders.delete(f.key); else closedFolders.add(f.key);
-    renderImageGroup(f.stationKey);
-  }else if(e.target.closest('[data-folder-action="slides"]')){
-    const imgs = groupList(groupKey(f.stationKey, f.key));
-    if(imgs.length) Diashow.open(imgs.map(toSlide));
-    else showStatus(`Ordner „${f.name}“ ist leer.`, "info");
-  }else if(e.target.closest('[data-folder-action="rename"]') && !readOnly) renameFolder(f);
-  else if(e.target.closest('[data-folder-action="remove"]') && !readOnly) removeFolder(f);
+    renderLibrary();
+    imagesArea.querySelector(`.image-folder[data-folder-key="${CSS.escape(f.key)}"] .image-folder-toggle`)?.focus();
+  }
+  else if(action === "subfolder") createFolder(f.key);
+  else if(action === "draw") drawNewImage(f.key);
+  else if(action === "rename") renameFolder(f);
+  else if(action === "remove") removeFolder(f);
 });
-tripForm.addEventListener("change", (e) => {
-  if(!e.target.classList.contains("folder-image-input")) return;
-  const f = folderByKey(e.target.dataset.folder);
-  if(f) addImageFiles(e.target.files, f.stationKey, f.key);
-  e.target.value = "";
+libraryBlock.addEventListener("change", (e) => {
+  if(e.target.classList.contains("folder-image-input")){
+    const f = folderByKey(e.target.dataset.folder);
+    if(f) addImageFiles(e.target.files, f.key);
+    e.target.value = "";
+  }
 });
 
 /* ---- Bilder ---- */
 /** Zeichenblatt mit gespeichertem Inhalt - laesst sich wieder bearbeiten. */
 const isEditableDrawing = (img) => !!(img.scene || img.hasScene);
 
-/* Bilder gehoeren zu einem Eintrag (stationKey) oder sind allgemein (null),
-   innerhalb davon optional zu einem Ordner (folderKey). Eine "Gruppe" ist
-   Eintrag + Ordner; die Reihenfolge innerhalb jeder Gruppe ist die
-   Reihenfolge in workingImages. */
-const imagesArea = tripForm;     // alle Bildlisten liegen im Formular (Ereignisse dort abfangen)
-const groupKey = (sk, fk) => `${sk || ""}|${fk || ""}`;
-const groupOf = (img) => groupKey(img.stationKey, img.folderKey);
-const groupList = (g) => workingImages.filter(i => groupOf(i) === g);
-/** Alle Bilder eines Eintrags (bzw. allgemein): ohne Ordner, dann Ordner fuer Ordner. */
-const entryImages = (sk) => [...groupList(groupKey(sk, null)), ...foldersOf(sk).flatMap(f => groupList(groupKey(sk, f.key)))];
+/* Jedes Bild liegt in einem Ordner (folderKey) oder ohne Ordner (null).
+   Die Reihenfolge innerhalb eines Ordners ist die Reihenfolge in workingImages. */
+const groupOf = (img) => img.folderKey || null;
+const groupList = (fk) => workingImages.filter(i => groupOf(i) === (fk || null));
 
-/** Neue Reihenfolge einer Gruppe in workingImages zurueckschreiben. */
-function setGroupOrder(g, ordered){
+/** Neue Reihenfolge eines Ordners in workingImages zurueckschreiben. */
+function setGroupOrder(fk, ordered){
   let k = 0;
-  workingImages = workingImages.map(img => groupOf(img) === g ? ordered[k++] : img);
+  workingImages = workingImages.map(img => groupOf(img) === (fk || null) ? ordered[k++] : img);
 }
 
-function imageAreaFor(sk){
-  return sk ? stationList.querySelector(`.image-area[data-station="${CSS.escape(sk)}"]`) : imageListEl;
-}
-
+/** Alles neu zeichnen, was Bilder zeigt - ausser den Bloecken (dort wird evtl. gerade getippt). */
 function renderImageList(focusKey){
-  // Bild ohne (noch vorhandenen) Eintrag: allgemein; Ordner muss zum selben Eintrag gehoeren
-  workingImages.forEach(img => {
-    if(img.stationKey && !stationByKey(img.stationKey)) img.stationKey = null;
-    const f = img.folderKey ? folderByKey(img.folderKey) : null;
-    if(img.folderKey && (!f || (f.stationKey || null) !== (img.stationKey || null))) img.folderKey = null;
-  });
-  renderImageGroup(null);
-  workingStations.forEach(st => renderImageGroup(st.key));
+  renderLibrary();
   renderStationIndex();
   renderHero();
+  Picker.render();
   if(focusKey) imagesArea.querySelector(`.image-thumb[data-key="${CSS.escape(focusKey)}"]`)?.focus();
 }
 
 function thumbsHtml(group){
   const count = group.length;
-  return group.map((img, i) => `
+  return group.map((img, i) => {
+    const used = usageOf(img.key);
+    return `
     <div class="image-thumb" data-key="${img.key}" tabindex="0" draggable="${readOnly ? "false" : "true"}"
          aria-label="Bild ${i + 1} von ${count}: ${escapeHtml(img.name)}"
-         title="${readOnly ? "Doppelklick: vergrößern" : "Ziehen: neu anordnen oder in einen Ordner · Rechtsklick: Menü · Doppelklick: vergrößern"}">
-      <img src="${escapeHtml(img.url || img.dataUrl)}" alt="${escapeHtml(img.name)}" loading="lazy" draggable="false">
+         title="Ziehen: neu anordnen oder in einen Ordner · Rechtsklick: Menü · Doppelklick: vergrößern">
+      <img src="${escapeHtml(imgSrc(img))}" alt="${escapeHtml(img.name)}" loading="lazy" draggable="false">
       <button type="button" class="image-menu-btn" data-action="image-menu" aria-label="Menü für dieses Bild" aria-haspopup="menu">⋯</button>
       ${img.id && img.id === coverImageId ? `<span class="image-cover-badge" title="Titelbild der Reise">★ Titelbild</span>` : ""}
+      ${used.length ? `<span class="image-used-badge" title="Verwendet in: ${escapeHtml(used.map(st => st.name || KINDS[kindOf(st)].label).join(", "))}">↗ ${used.length}</span>` : ""}
       <div class="image-actions">
         <button type="button" class="image-edit" data-action="edit-drawing" title="${isEditableDrawing(img) ? "Im Zeichenblatt mit allen Objekten weiter bearbeiten" : "Im Zeichenblatt bearbeiten – z. B. einen Titel einfügen. Das Original bleibt erhalten."}">✎ Bearbeiten</button>
         ${img.hasOriginal ? `<button type="button" class="image-restore" data-action="restore-original" title="Alle Bearbeitungen verwerfen und das Originalbild wiederherstellen">↺ Original</button>` : ""}
@@ -824,45 +1195,143 @@ function thumbsHtml(group){
       ${img.deleting ? `<span class="image-state is-saving" role="status">Löscht…</span>`
         : img.saving ? `<span class="image-state is-saving" role="status">Speichert…</span>`
         : img.isNew ? `<span class="image-state is-pending" title="Wird mit „Speichern“ in der Reise gesichert">nicht gespeichert</span>` : ""}
-    </div>
-  `).join("");
+    </div>`;
+  }).join("");
 }
 
-/** Bilder eines Eintrags (bzw. allgemein): zuerst die ohne Ordner, dann jeder Ordner aufklappbar. */
-function renderImageGroup(sk){
-  const area = imageAreaFor(sk);
-  if(!area) return;
-  const listCls = `image-list${sk ? " station-image-list" : ""}`;
-  const root = groupList(groupKey(sk, null));
-  const folders = foldersOf(sk);
-  const emptyText = sk ? "Noch keine Bilder bei diesem Eintrag." : "";
-  let html = `<div class="${listCls}" data-station="${escapeHtml(sk || "")}" data-folder="">${thumbsHtml(root)
-    || (folders.length && !readOnly ? `<p class="empty-state empty-state-small">Bilder ohne Ordner – hierher ziehen.</p>` : (root.length || folders.length ? "" : (emptyText ? `<p class="empty-state empty-state-small">${emptyText}</p>` : "")))}</div>`;
-  html += folders.map(f => {
-    const imgs = groupList(groupKey(sk, f.key));
-    if(readOnly && !imgs.length) return "";        // leere Ordner nur beim Bearbeiten
-    const open = !closedFolders.has(f.key);
-    return `
-      <section class="image-folder${open ? "" : " is-closed"}" data-folder-key="${escapeHtml(f.key)}">
-        <header class="image-folder-head">
-          <button type="button" class="image-folder-toggle" data-folder-action="toggle" aria-expanded="${open}">
-            <span aria-hidden="true">${open ? "📂" : "📁"}</span> ${escapeHtml(f.name)} <span class="image-folder-count">${imgs.length}</span>
-          </button>
-          <span class="image-folder-tools">
-            <button type="button" class="btn btn-ghost btn-small" data-folder-action="slides" title="Bilder dieses Ordners als Dia-Show">▶</button>
-            <label class="btn btn-ghost btn-small write-only" title="Bilder direkt in diesen Ordner hochladen">📷＋
-              <input type="file" class="folder-image-input" data-folder="${escapeHtml(f.key)}" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" multiple hidden>
-            </label>
-            <button type="button" class="btn btn-ghost btn-small write-only" data-folder-action="rename" title="Ordner umbenennen">✎</button>
-            <button type="button" class="btn btn-ghost btn-small write-only" data-folder-action="remove" title="Ordner entfernen – die Bilder bleiben erhalten">✕</button>
-          </span>
-        </header>
-        <div class="${listCls}" data-station="${escapeHtml(sk || "")}" data-folder="${escapeHtml(f.key)}"${open ? "" : " hidden"}>${thumbsHtml(imgs)
-          || `<p class="empty-state empty-state-small">Leer – Bilder hierher ziehen.</p>`}</div>
-      </section>`;
-  }).join("");
-  area.innerHTML = html;
+function folderHtml(f){
+  const imgs = groupList(f.key);
+  const subs = childFolders(f.key);
+  const open = !closedFolders.has(f.key);
+  const key = escapeHtml(f.key);
+  return `
+    <section class="image-folder${open ? "" : " is-closed"}" data-folder-key="${key}">
+      <header class="image-folder-head" draggable="true" title="Ziehen: Ordner in einen anderen Ordner verschieben">
+        <button type="button" class="image-folder-toggle" data-folder-action="toggle" aria-expanded="${open}">
+          <span aria-hidden="true">${open ? "📂" : "📁"}</span> ${escapeHtml(f.name)}
+          <span class="image-folder-count" title="${imgs.length} Bild(er)${subs.length ? `, ${subs.length} Unterordner` : ""}">${imgs.length}${subs.length ? ` · 📁 ${subs.length}` : ""}</span>
+        </button>
+        <span class="image-folder-tools">
+          <label class="btn btn-ghost btn-small" title="Bilder direkt in diesen Ordner hochladen">📷＋
+            <input type="file" class="folder-image-input" data-folder="${key}" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" multiple hidden>
+          </label>
+          <button type="button" class="btn btn-ghost btn-small" data-folder-action="draw" title="Zeichnung in diesen Ordner">🎨</button>
+          <button type="button" class="btn btn-ghost btn-small" data-folder-action="subfolder" title="Unterordner anlegen">📁＋</button>
+          <button type="button" class="btn btn-ghost btn-small" data-folder-action="rename" title="Ordner umbenennen">✎</button>
+          <button type="button" class="btn btn-ghost btn-small" data-folder-action="remove" title="Ordner entfernen – Bilder und Unterordner bleiben erhalten">✕</button>
+        </span>
+      </header>
+      <div class="image-folder-body"${open ? "" : " hidden"}>
+        <div class="image-list" data-folder="${key}">${thumbsHtml(imgs) || `<p class="empty-state empty-state-small">Leer – Bilder hierher ziehen.</p>`}</div>
+        ${subs.map(folderHtml).join("")}
+      </div>
+    </section>`;
 }
+
+/** Bildverwaltung: zuerst die Bilder ohne Ordner, dann die Ordner (aufklappbar, verschachtelt). */
+function renderLibrary(){
+  workingImages.forEach(img => { if(img.folderKey && !folderByKey(img.folderKey)) img.folderKey = null; });
+  const root = groupList(null);
+  imagesArea.innerHTML = `
+    <div class="image-list library-root" data-folder="">${thumbsHtml(root)
+      || `<p class="empty-state empty-state-small">${workingImages.length ? "Bilder ohne Ordner – hierher ziehen." : "Noch keine Bilder – oben hochladen oder zeichnen."}</p>`}</div>
+    ${childFolders(null).map(folderHtml).join("")}`;
+  document.getElementById("libraryCount").textContent = workingImages.length ? `${workingImages.length} Bild(er) · ${workingFolders.length} Ordner` : "";
+}
+
+/* =========================================================================
+   Auswahlfenster: Bilder aus der Bildverwaltung waehlen (eines oder mehrere,
+   die Nummern geben die Reihenfolge). Neue Bilder lassen sich hier direkt
+   hochladen - sie sind gleich gewaehlt.
+   ========================================================================= */
+const Picker = (() => {
+  const dialog = document.getElementById("pickDialog");
+  const grid = document.getElementById("pickGrid");
+  const folderSel = document.getElementById("pickFolder");
+  const info = document.getElementById("pickInfo");
+  const applyBtn = document.getElementById("pickApplyBtn");
+  let selected = [], multiple = true, resolver = null;
+  let choice = "*";      // gewaehlter Ordner: "*" alle, "" ohne Ordner, sonst Ordner-key
+
+  function render(){
+    if(!dialog.open) return;
+    const tree = folderTree();
+    folderSel.innerHTML = `<option value="*">Alle Ordner</option><option value="">Ohne Ordner</option>`
+      + tree.map(({ f, depth }) => `<option value="${escapeHtml(f.key)}">${"   ".repeat(depth)}📁 ${escapeHtml(f.name)}</option>`).join("");
+    if(![...folderSel.options].some(o => o.value === choice)) choice = "*";
+    folderSel.value = choice;
+    const all = folderSel.value === "*";
+    const groups = all
+      ? [{ key: null, title: "Ohne Ordner" }, ...tree.map(({ f }) => ({ key: f.key, title: folderPath(f) }))]
+      : [{ key: folderSel.value || null, title: folderSel.value ? folderPath(folderByKey(folderSel.value)) : "Ohne Ordner" }];
+    const scroll = grid.scrollTop;
+    grid.innerHTML = groups.map(g => {
+      const imgs = groupList(g.key).filter(i => imgSrc(i));
+      if(!imgs.length && all) return "";
+      return `
+        <section class="pick-group">
+          <h3 class="pick-group-title">${g.key ? "📁 " : ""}${escapeHtml(g.title)} <small>${imgs.length}</small></h3>
+          <div class="pick-list">${imgs.map(img => {
+            const n = selected.indexOf(img.key);
+            return `<button type="button" class="pick-thumb${n >= 0 ? " is-selected" : ""}" data-pick="${escapeHtml(img.key)}" aria-pressed="${n >= 0}" title="${escapeHtml(img.name)}">
+              <img src="${escapeHtml(imgSrc(img))}" alt="${escapeHtml(img.name)}" loading="lazy">${n >= 0 ? `<span class="pick-nr">${multiple ? n + 1 : "✓"}</span>` : ""}</button>`;
+          }).join("") || `<p class="empty-state empty-state-small">Keine Bilder in diesem Ordner.</p>`}</div>
+        </section>`;
+    }).join("") || `<p class="empty-state">Noch keine Bilder – mit „📷 Hochladen“ welche hinzufügen.</p>`;
+    grid.scrollTop = scroll;
+    info.textContent = multiple
+      ? (selected.length ? `${selected.length} Bild(er) gewählt – die Nummern geben die Reihenfolge.` : "Bilder anklicken – mehrere möglich, die Nummern geben die Reihenfolge.")
+      : (selected.length ? "1 Bild gewählt." : "Ein Bild anklicken – Doppelklick übernimmt es sofort.");
+    applyBtn.disabled = !selected.length;
+    applyBtn.textContent = selected.length > 1 ? `${selected.length} Bilder übernehmen` : "Übernehmen";
+  }
+
+  /** Oeffnen -> Promise mit den gewaehlten Bild-keys (null = abgebrochen). */
+  function open({ multiple: m = true, title = "Bilder auswählen", selected: pre = [] } = {}){
+    if(resolver) finish(null);
+    multiple = m;
+    selected = [...pre];
+    document.getElementById("pickTitle").textContent = title;
+    choice = "*";
+    dialog.showModal();
+    render();
+    return new Promise(res => { resolver = res; });
+  }
+
+  function finish(result){
+    const r = resolver;
+    resolver = null;
+    if(dialog.open) dialog.close();
+    if(r) r(result);
+  }
+
+  grid.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-pick]");
+    if(!b) return;
+    const k = b.dataset.pick, i = selected.indexOf(k);
+    if(i >= 0) selected.splice(i, 1);
+    else if(multiple) selected.push(k);
+    else selected = [k];
+    render();
+    grid.querySelector(`[data-pick="${CSS.escape(k)}"]`)?.focus();
+  });
+  grid.addEventListener("dblclick", (e) => {
+    const b = e.target.closest("[data-pick]");
+    if(!multiple && b) finish([b.dataset.pick]);
+  });
+  applyBtn.addEventListener("click", () => finish([...selected]));
+  dialog.addEventListener("close", () => { if(resolver) finish(null); });
+  folderSel.addEventListener("change", () => { choice = folderSel.value; render(); });
+  document.getElementById("pickUpload").addEventListener("change", (e) => {
+    const fk = folderSel.value === "*" ? null : (folderSel.value || null);
+    addImageFiles(e.target.files, fk, (entry) => {
+      if(multiple) selected.push(entry.key); else selected = [entry.key];
+      render();
+    });
+    e.target.value = "";
+  });
+  return { open, render };
+})();
 
 /** Zeitpunkt, zu dem ein gespeichertes Bild entstand: Erstellzeit oder Zeitstempel in der id. */
 function imageTime(img){
@@ -871,19 +1340,22 @@ function imageTime(img){
   return null;
 }
 
+/** Eintraege neu zeichnen, die ein Bild zeigen (nach Bearbeiten/Wiederherstellen/Loeschen). */
+const refreshUsers = (key) => usageOf(key).forEach(renderEntryContent);
+
 /* Zeichenblatt wieder bearbeiten: Inhalt laden, Zeichenblatt oeffnen, das
    Ergebnis ersetzt das bisherige Bild an derselben Stelle und behaelt
-   seine Erstellzeit (Reihenfolge in der Dia-Show bleibt). */
+   seine Erstellzeit und seinen key - Bloecke und Diashows zeigen es weiter. */
 imagesArea.addEventListener("click", async (e) => {
   const editBtn = e.target.closest('button[data-action="edit-drawing"]');
   if(!editBtn || readOnly) return;
   const key = editBtn.closest(".image-thumb").dataset.key;
-  let original = workingImages.find(i => i.key === key);
+  let original = imageByKey(key);
   if(!original) return;
   editBtn.disabled = true;
   // Laeuft noch das Hochladen, erst abwarten - nur ein gespeichertes Foto behaelt sein Original
   if(original.saving) await uploadQueue;
-  original = workingImages.find(i => i.key === key) || original;
+  original = imageByKey(key) || original;
   const isDrawing = isEditableDrawing(original);
   let scene = null, photo = null;
   const ok = await guard(async () => {
@@ -900,10 +1372,11 @@ imagesArea.addEventListener("click", async (e) => {
   Zeichnen.open(({ name, dataUrl, scene: newScene }) => {
     const idx = workingImages.findIndex(i => i.key === key);
     if(idx === -1) return;
-    const entry = { key: makeId(), name, dataUrl, scene: newScene, isNew: true, stationKey: original.stationKey || null, folderKey: original.folderKey || null,
+    const entry = { key, name, dataUrl, scene: newScene, isNew: true, folderKey: original.folderKey || null,
       createdAt: time ? new Date(time).toISOString() : undefined };
     workingImages[idx] = entry;
     renderImageList();
+    refreshUsers(key);
     // auf dem Server an derselben Stelle ersetzen; ein Foto behaelt dort sein Original
     storeImageNow(entry, original.id || null, isDrawing ? "Zeichenblatt" : "Bearbeitetes Foto");
   }, isDrawing ? { scene, name: original.name } : { photo, name: original.name });
@@ -923,7 +1396,7 @@ function blobToDataUrl(blob){
 imagesArea.addEventListener("click", (e) => {
   if(!e.target.closest('button[data-action="restore-original"]') || readOnly) return;
   const key = e.target.closest(".image-thumb").dataset.key;
-  const entry = workingImages.find(i => i.key === key);
+  const entry = imageByKey(key);
   if(!entry || !entry.id || !entry.hasOriginal) return;
   if(!window.confirm(`Bearbeitungen an „${entry.name}“ verwerfen und das Originalbild${entry.originalName ? ` „${entry.originalName}“` : ""} wiederherstellen?`)) return;
   entry.saving = true;
@@ -936,6 +1409,7 @@ imagesArea.addEventListener("click", (e) => {
         hasScene: false, hasOriginal: false, originalName: null, saving: false });
       delete entry.scene;
       renderImageList();
+      refreshUsers(key);
       showStatus(`Originalbild „${restored.name}“ ist wiederhergestellt.`, "success");
     }catch(err){
       console.error("Travelfy:", err);
@@ -947,18 +1421,31 @@ imagesArea.addEventListener("click", (e) => {
   uploadQueue = job.catch(() => {});
 });
 
+/** Bild aus allen Bloecken und Diashows nehmen. */
+function dropImageRefs(key){
+  usageOf(key).forEach(st => {
+    st.blocks = st.blocks.filter(b => !(b.type === "image" && b.imageKey === key));
+    st.show.slides = st.show.slides.filter(s => s.imageKey !== key);
+    renderEntryContent(st);
+  });
+}
+
 /* Entfernen: gespeicherte Bilder werden sofort endgueltig geloescht (mit
-   Rueckfrage); laeuft gerade noch ihr Upload, wird danach geloescht. */
+   Rueckfrage); laeuft gerade noch ihr Upload, wird danach geloescht.
+   Bloecke und Diashows mit diesem Bild verlieren es. */
 imagesArea.addEventListener("click", (e) => {
   if(!e.target.closest('button[data-action="remove-image"]') || readOnly) return;
   const key = e.target.closest(".image-thumb").dataset.key;
-  const entry = workingImages.find(i => i.key === key);
+  const entry = imageByKey(key);
   if(!entry) return;
   const kind = isEditableDrawing(entry) ? "Zeichenblatt" : "Bild";
   const stored = entry.id || entry.saving;
-  if(stored && !window.confirm(`${kind} „${entry.name}“ endgültig löschen?\nEs wird sofort aus der Datenbank entfernt.`)) return;
+  const used = usageOf(key);
+  const usedNote = used.length ? `\nEs wird verwendet in: ${used.map(st => `„${st.name}“`).join(", ")} – dort verschwindet es.` : "";
+  if((stored || used.length) && !window.confirm(`${kind} „${entry.name}“ endgültig löschen?${stored ? "\nEs wird sofort aus der Datenbank entfernt." : ""}${usedNote}`)) return;
   if(!stored){
     // nur vorgemerkt, nie gespeichert: einfach weglassen
+    dropImageRefs(key);
     workingImages = workingImages.filter(i => i !== entry);
     renderImageList();
     showStatus(`${kind} „${entry.name}“ entfernt.`, "success");
@@ -969,6 +1456,7 @@ imagesArea.addEventListener("click", (e) => {
   const job = uploadQueue.then(async () => {
     try{
       if(entry.id) await API.del(`/images/${enc(entry.id)}`);
+      dropImageRefs(key);
       workingImages = workingImages.filter(i => i !== entry);
       renderImageList();
       showStatus(`${kind} „${entry.name}“ ist endgültig gelöscht.`, "success");
@@ -1006,7 +1494,7 @@ async function uploadImage(entry, replaces, label){
       const created = await createTripNow();
       if(!created){
         entry.saving = false;
-        dirty = true;
+        setDirty(true);
         renderImageList();
         showStatus(`${label} vorgemerkt – bitte einen Reisenamen eingeben, dann wird es mit „Speichern“ dauerhaft gesichert.`, "info");
         return;
@@ -1015,12 +1503,11 @@ async function uploadImage(entry, replaces, label){
       // Weitere vorgemerkte Bilder hinterher speichern
       workingImages.filter(i => i !== entry && i.isNew && !i.saving && i.dataUrl).forEach(i => storeImageNow(i, null, "Bild"));
     }
-    const station = entry.stationKey ? stationByKey(entry.stationKey) : null;
+    const folder = entry.folderKey ? folderByKey(entry.folderKey) : null;
     const saved = await API.post(`/trips/${enc(tripId)}/images`, {
       name: entry.name, dataUrl: entry.dataUrl, scene: entry.scene || undefined,
       createdAt: entry.createdAt || undefined, replaces: replaces || undefined,
-      stationId: station && station.id ? station.id : null,
-      folderId: entry.folderKey && folderByKey(entry.folderKey) ? folderByKey(entry.folderKey).id : null
+      folderId: folder && folder.id ? folder.id : null
     });
     if(replaces && replaces === coverImageId) coverImageId = saved.id;
     Object.assign(entry, { id: saved.id, url: saved.url, name: saved.name, hasScene: !!saved.hasScene,
@@ -1033,16 +1520,32 @@ async function uploadImage(entry, replaces, label){
   }catch(err){
     console.error("Travelfy:", err);
     entry.saving = false;
-    dirty = true;          // bleibt vorgemerkt und geht mit "Speichern" mit
+    setDirty(true);          // bleibt vorgemerkt und geht mit "Speichern" mit
     renderImageList();
     showStatus(`${label} konnte nicht sofort gespeichert werden (${err.message}) – es wird mit „Speichern“ erneut versucht.`, "error");
   }
 }
 
+/** Inhalt eines Eintrags fuer den Server: Bild-keys werden Bild-ids. */
+function entryPayload(s){
+  const kind = kindOf(s);
+  const idOf = (key) => imageByKey(key)?.id || null;
+  const out = { id: s.id || undefined, kind, name: s.name, note: s.note, dateFrom: s.dateFrom, dateTo: s.dateTo,
+    mapData: kind === "map" ? (maps.get(s.key)?.getData() || s.mapData || null) : null,
+    blocks: kind === "slideshow" ? [] : s.blocks
+      .map(b => b.type === "text" ? { type: "text", text: b.text } : { type: "image", imageId: idOf(b.imageKey), align: b.align, caption: b.caption })
+      .filter(b => b.type === "text" || b.imageId) };
+  if(kind === "slideshow"){
+    out.slides = { effect: s.show.effect, duration: s.show.duration, transition: s.show.transition,
+      slides: s.show.slides.map(sl => ({ imageId: idOf(sl.imageKey), effect: sl.effect })).filter(sl => sl.imageId) };
+  }
+  return out;
+}
+
 /**
  * Formularinhalt als Reise-Daten (fuer Speichern und das automatische Anlegen).
  * Bilder gehen nie mit - sie werden einzeln und sofort gespeichert; Speichern
- * loescht nie ein Bild. Stationen mit Kennung werden geaendert, neue angelegt.
+ * loescht nie ein Bild. Eintraege mit Kennung werden geaendert, neue angelegt.
  */
 function tripPayload(){
   return {
@@ -1054,13 +1557,12 @@ function tripPayload(){
     published: tripPublishedInput.checked,
     publishFrom: tripPublishedInput.checked ? tripPublishFromInput.value : "",
     categories: workingCategories.map(c => c.name),
-    stations: workingStations.map(s => ({ id: s.id || undefined, kind: kindOf(s), name: s.name, note: s.note, dateFrom: s.dateFrom, dateTo: s.dateTo,
-      report: s.report || "", mapData: kindOf(s) === "map" ? (maps.get(s.key)?.getData() || s.mapData || null) : null })),
+    stations: workingStations.map(entryPayload),
   };
 }
 
 /**
- * Neue Reise anlegen (samt Stationen), sobald sie einen Namen hat - beim
+ * Neue Reise anlegen (samt Eintraegen), sobald sie einen Namen hat - beim
  * ersten Bild oder mit "Speichern". Danach ist die Seite eine normale
  * Bearbeiten-Seite (Adresse mit ?id=). Ohne Namen: null.
  */
@@ -1071,7 +1573,7 @@ async function createTripNow(){
   tripId = trip.id;
   loadedTrip = { ...trip, canEdit: true };    // selbst angelegt
   history.replaceState(null, "", `reise.html?id=${enc(trip.id)}`);
-  // Stationen bekommen ihre Kennungen (gleiche Reihenfolge wie geschickt)
+  // Eintraege bekommen ihre Kennungen (gleiche Reihenfolge wie geschickt)
   workingStations.forEach((st, i) => { if(trip.stations[i]) st.id = trip.stations[i].id; });
   document.title = `Travelfy – ${trip.name}`;
   applyAccess();     // u.a. "Reise löschen" einblenden
@@ -1080,15 +1582,17 @@ async function createTripNow(){
 
 const pendingImageReads = new Set();
 
-/** Dateien einlesen und sofort speichern - in einen Eintrag (stationKey, sonst allgemein) und optional einen Ordner. */
-function addImageFiles(files, stationKey, folderKey = null){
+/** Dateien einlesen und sofort speichern - in die Bildverwaltung, optional in einen Ordner. */
+function addImageFiles(files, folderKey = null, onAdded = null){
   Array.from(files || []).forEach(file => {
     const read = new Promise(resolve => {
       const reader = new FileReader();
       reader.onload = () => {
-        const entry = { key: makeId(), name: file.name, dataUrl: reader.result, isNew: true, stationKey: stationKey || null, folderKey: folderKey || null };
+        const entry = { key: makeId(), name: file.name, dataUrl: reader.result, isNew: true, folderKey: folderKey || null };
         workingImages.push(entry);
+        if(folderKey) closedFolders.delete(folderKey);
         renderImageList();
+        if(onAdded) onAdded(entry);
         storeImageNow(entry, null, "Foto");
         resolve();
       };
@@ -1104,79 +1608,19 @@ function addImageFiles(files, stationKey, folderKey = null){
 }
 
 imageInput.addEventListener("change", () => {
-  addImageFiles(imageInput.files, null, null);
+  addImageFiles(imageInput.files, null);
   imageInput.value = "";
 });
 
-/** Leeres Zeichenblatt - die fertige Zeichnung wird ein Bild der Station bzw. der Reise. */
-function drawNewImage(stationKey, folderKey = null){
+/** Leeres Zeichenblatt - die fertige Zeichnung kommt in die Bildverwaltung (optional in einen Ordner). */
+function drawNewImage(folderKey = null){
   Zeichnen.open(({ name, dataUrl, scene }) => {
-    const entry = { key: makeId(), name, dataUrl, scene, isNew: true, stationKey: stationKey || null, folderKey: folderKey || null };
+    const entry = { key: makeId(), name, dataUrl, scene, isNew: true, folderKey: folderKey || null };
     workingImages.push(entry);
     renderImageList();
     storeImageNow(entry, null, "Zeichnung");
   });
 }
-
-document.getElementById("drawBtn").addEventListener("click", () => { if(!readOnly) drawNewImage(null, null); });
-
-/* ---- Dia-Show: alle Bilder der Reise in der Reihenfolge des Blocks "Bilder" ----
-   Wer chronologisch moechte, sortiert vorher per Kontextmenue "Älteste zuerst".
-   Auch ungespeicherte Aenderungen der Reihenfolge gelten schon. */
-const toSlide = (img) => ({ src: img.url || img.dataUrl, name: img.name });
-
-/** Alle Bilder der Reise: allgemeine, dann Eintrag fuer Eintrag (jeweils Ordner fuer Ordner). */
-function slideList(){
-  return [...entryImages(null), ...workingStations.flatMap(st => entryImages(st.key))].map(toSlide);
-}
-
-/** Titelfolie eines Eintrags (Typ, Nummer, Name, von - bis, Notiz) als Bild. */
-function stationTitleSlide(st){
-  const index = workingStations.indexOf(st) + 1;
-  const label = kindOf(st) === "station" ? `Station ${index}` : KINDS[kindOf(st)].label;
-  const c = document.createElement("canvas");
-  c.width = 1600; c.height = 1000;
-  const g = c.getContext("2d");
-  const grad = g.createLinearGradient(0, 0, 1600, 1000);
-  grad.addColorStop(0, "#2d2915"); grad.addColorStop(1, "#5a4a12");
-  g.fillStyle = grad; g.fillRect(0, 0, 1600, 1000);
-  g.textAlign = "center";
-  g.fillStyle = "#f5c518";
-  g.font = "600 46px 'IBM Plex Sans', system-ui, sans-serif";
-  g.fillText(label, 800, 400);
-  g.fillStyle = "#ffffff";
-  let size = 110;
-  g.font = `700 ${size}px 'Source Serif 4', Georgia, serif`;
-  while(g.measureText(st.name).width > 1400 && size > 40){ size -= 6; g.font = `700 ${size}px 'Source Serif 4', Georgia, serif`; }
-  g.fillText(st.name, 800, 540);
-  const sub = [stationRange(st), st.note].filter(Boolean).join(" · ");
-  if(sub){
-    g.fillStyle = "#e9ddaa";
-    g.font = "400 48px 'IBM Plex Sans', system-ui, sans-serif";
-    g.fillText(sub, 800, 640);
-  }
-  return { src: c.toDataURL("image/jpeg", 0.9), name: `${label}: ${st.name}` };
-}
-
-/** Dia-Show eines Eintrags: Titelfolie, dann seine Bilder (Ordner fuer Ordner). */
-function playStation(st){
-  const imgs = entryImages(st.key);
-  if(!imgs.length){ showStatus(`„${st.name}“ hat noch keine Bilder.`, "info"); return; }
-  Diashow.open([stationTitleSlide(st), ...imgs.map(toSlide)]);
-}
-
-/** Dia-Show aller Eintraege nacheinander, jeder mit seiner Titelfolie. */
-function playAllStations(){
-  const slides = workingStations.flatMap(st => {
-    const imgs = entryImages(st.key);
-    return imgs.length ? [stationTitleSlide(st), ...imgs.map(toSlide)] : [];
-  });
-  if(!slides.length){ showStatus("Die Einträge haben noch keine Bilder.", "info"); return; }
-  Diashow.open(slides);
-}
-
-document.getElementById("slideBtn").addEventListener("click", () => Diashow.open(slideList()));
-document.getElementById("allStationsSlideBtn").addEventListener("click", playAllStations);
 
 /* ---- Lightbox ---- */
 const imageLightbox = document.getElementById("imageLightbox");
@@ -1188,9 +1632,9 @@ function closeImageLightbox(){
 }
 
 function openImageLightbox(key){
-  const img = workingImages.find(i => i.key === key);
+  const img = imageByKey(key);
   if(!img) return;
-  imageLightboxImg.src = img.url || img.dataUrl;
+  imageLightboxImg.src = imgSrc(img);
   imageLightboxImg.alt = img.name;
   imageLightbox.hidden = false;
 }
@@ -1205,13 +1649,12 @@ document.addEventListener("keydown", (e) => {
   if(e.key === "Escape" && !imageLightbox.hidden) closeImageLightbox();
 });
 
-/* ---- Bilder neu anordnen: Kontextmenue und Ziehen ----
-   Die Reihenfolge der Liste ist die gespeicherte Reihenfolge (Spalte
-   images.position); sie wird wie alles andere mit "Speichern" gesichert. */
+/* ---- Bilder neu anordnen und in Ordner legen: Kontextmenue und Ziehen ----
+   Alles sofort gespeichert (Reihenfolge: images.position, Ordner: images.folder_id). */
 
-/** Bild innerhalb seiner Gruppe (Station bzw. allgemein) an Platz `to` verschieben. */
+/** Bild innerhalb seines Ordners an Platz `to` verschieben. */
 function moveImage(key, to){
-  const img = workingImages.find(i => i.key === key);
+  const img = imageByKey(key);
   if(!img) return;
   const group = groupList(groupOf(img));
   const from = group.indexOf(img);
@@ -1223,29 +1666,26 @@ function moveImage(key, to){
   imagesReordered(key, `Bild an Platz ${to + 1} verschoben`);
 }
 
-/** Bild einem anderen Eintrag (oder allgemein) und/oder Ordner zuordnen - sofort; optional an Platz `index`. */
-function moveImageToStation(key, stationKey, index = null, folderKey = null){
-  const img = workingImages.find(i => i.key === key);
-  const g = groupKey(stationKey, folderKey);
-  if(!img || groupOf(img) === g) return;
-  const target = stationKey ? stationByKey(stationKey) : null;
+/** Bild in einen anderen Ordner legen (null = ohne Ordner) - sofort; optional an Platz `index`. */
+function moveImageToFolder(key, folderKey, index = null){
+  const img = imageByKey(key);
+  if(!img || groupOf(img) === (folderKey || null)) return;
   const folder = folderKey ? folderByKey(folderKey) : null;
-  img.stationKey = stationKey || null;
   img.folderKey = folder ? folder.key : null;
-  // ans Ende der neuen Gruppe, dann ggf. an den gewuenschten Platz
+  // ans Ende des neuen Ordners, dann ggf. an den gewuenschten Platz
   workingImages = [...workingImages.filter(i => i !== img), img];
   if(index !== null){
-    const group = groupList(g).filter(i => i !== img);
+    const group = groupList(img.folderKey).filter(i => i !== img);
     group.splice(Math.max(0, Math.min(group.length, index)), 0, img);
-    setGroupOrder(g, group);
+    setGroupOrder(img.folderKey, group);
   }
+  if(folder) closedFolders.delete(folder.key);
   renderImageList(key);
-  const where = (folder ? `Ordner „${folder.name}“` : "") + (folder && target ? " in " : "")
-    + (target ? `„${target.name}“` : folder ? "" : "allgemeine Bilder");
+  const where = folder ? `Ordner „${folderPath(folder)}“` : "„ohne Ordner“";
   if(!img.id || !tripId){ showStatus(`Bild nach ${where} verschoben.`, "success"); return; }
   const job = uploadQueue.then(async () => {
     try{
-      await API.put(`/images/${enc(img.id)}/station`, { stationId: target ? target.id : null, folderId: folder ? folder.id : null });
+      await API.put(`/images/${enc(img.id)}/folder`, { folderId: folder ? folder.id : null });
       showStatus(`Bild nach ${where} verschoben – gespeichert.`, "success");
     }catch(err){
       showStatus(`Bild konnte nicht verschoben werden: ${err.message}`, "error");
@@ -1255,12 +1695,12 @@ function moveImageToStation(key, stationKey, index = null, folderKey = null){
   if(index !== null) imagesReordered(key, `Bild nach ${where} verschoben`);
 }
 
-/** Bilder einer Gruppe sortieren. Ohne Zeit (noch nicht gespeichert) kommen ans Ende. */
+/** Bilder eines Ordners sortieren. Ohne Zeit (noch nicht gespeichert) kommen ans Ende. */
 function sortImages(mode, key){
-  const sample = workingImages.find(i => i.key === key);
-  const sk = sample ? groupOf(sample) : null;
+  const sample = imageByKey(key);
+  const fk = sample ? groupOf(sample) : null;
   const collator = new Intl.Collator("de", { numeric: true, sensitivity: "base" });
-  const groupNow = groupList(sk);
+  const groupNow = groupList(fk);
   const list = groupNow.map((img, pos) => ({ img, pos, t: imageTime(img) }));
   const byTime = (dir) => (a, b) => {
     if(a.t === null || b.t === null) return (a.t === null) - (b.t === null) || a.pos - b.pos;
@@ -1276,7 +1716,7 @@ function sortImages(mode, key){
   const [cmp, label] = sorters[mode];
   const sorted = list.sort(cmp).map(x => x.img);
   const changed = sorted.some((img, i) => img !== groupNow[i]);
-  setGroupOrder(sk, sorted);
+  setGroupOrder(fk, sorted);
   if(changed) imagesReordered(null, `Bilder sortiert (${label})`);
   else showStatus(`Die Bilder sind schon so sortiert (${label}).`, "info");
 }
@@ -1333,7 +1773,7 @@ document.body.appendChild(imageMenu);
 let imageMenuKey = null;
 
 function openImageMenu(key, x, y){
-  const img = workingImages.find(i => i.key === key);
+  const img = imageByKey(key);
   if(!img) return;
   const group = groupList(groupOf(img));
   const pos = group.indexOf(img);
@@ -1343,29 +1783,25 @@ function openImageMenu(key, x, y){
   const head = (label) => `<div class="image-context-head" role="presentation">${label}</div>`;
   let html = item("zoom", "🔍 Vergrössern");
   if(!readOnly){
+    const tree = folderTree().filter(({ f }) => f.key !== img.folderKey);
     html += head("Neu anordnen")
       + item("first", "⇤ An den Anfang", pos === 0)
       + item("prev", "← Einen Platz nach vorne", pos === 0)
       + item("next", "→ Einen Platz nach hinten", pos === last)
       + item("last", "⇥ Ans Ende", pos === last)
-      + head(img.folderKey ? "Bilder dieses Ordners sortieren" : img.stationKey ? "Bilder dieses Eintrags sortieren" : "Allgemeine Bilder sortieren")
+      + head(img.folderKey ? "Bilder dieses Ordners sortieren" : "Bilder ohne Ordner sortieren")
       + item("time-asc", "Älteste zuerst", last < 1)
       + item("time-desc", "Neueste zuerst", last < 1)
       + item("name-asc", "Name A–Z", last < 1)
       + item("name-desc", "Name Z–A", last < 1)
-      + (foldersOf(img.stationKey).length ? head("In Ordner legen")
-        + (img.folderKey ? item(`move:${img.stationKey || ""}|`, "→ ohne Ordner") : "")
-        + foldersOf(img.stationKey).filter(f => f.key !== img.folderKey)
-            .map(f => item(`move:${img.stationKey || ""}|${f.key}`, `📁 ${escapeHtml(f.name)}`)).join("") : "")
-      + (workingStations.length ? head("Zu anderem Eintrag")
-        + (img.stationKey ? item("move:|", "→ Allgemeine Bilder") : "")
-        + workingStations.filter(st => st.key !== img.stationKey)
-            .map(st => item(`move:${st.key}|`, `→ ${KINDS[kindOf(st)].icon} ${workingStations.indexOf(st) + 1}: ${escapeHtml(st.name)}`)).join("") : "")
+      + (tree.length || img.folderKey ? head("In Ordner legen")
+        + (img.folderKey ? item("move:", "→ ohne Ordner") : "")
+        + tree.map(({ f, depth }) => item(`move:${f.key}`, `${"   ".repeat(depth)}📁 ${escapeHtml(f.name)}`)).join("") : "")
       + `<div class="image-context-sep" role="separator"></div>`
       + (img.id && tripId ? (img.id === coverImageId ? item("cover-off", "☆ Nicht mehr Titelbild") : item("cover", "★ Als Titelbild verwenden")) : "")
       + item("edit", isEditableDrawing(img) ? "✎ Im Zeichenblatt bearbeiten" : "✎ Im Zeichenblatt bearbeiten (Titel …)")
       + (img.hasOriginal && img.id ? item("restore", "↺ Originalbild wiederherstellen") : "")
-      + item("remove", "✕ Bild entfernen");
+      + item("remove", "✕ Bild löschen");
   }
   imageMenu.innerHTML = html;
   imageMenuKey = key;
@@ -1407,13 +1843,13 @@ imageMenu.addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-menu]");
   if(!btn || btn.disabled) return;
   const key = imageMenuKey;
-  const img = workingImages.find(i => i.key === key);
+  const img = imageByKey(key);
   const action = btn.dataset.menu;
   closeImageMenu(action === "zoom");
   if(!img) return;
   const group = groupList(groupOf(img));
   const pos = group.indexOf(img);
-  if(action.startsWith("move:")){ const [sk, fk] = action.slice(5).split("|"); moveImageToStation(key, sk || null, null, fk || null); return; }
+  if(action.startsWith("move:")){ moveImageToFolder(key, action.slice(5) || null); return; }
   if(action === "cover" || action === "cover-off"){ setCover(action === "cover" ? img.id : null); return; }
   switch(action){
     case "zoom": openImageLightbox(key); break;
@@ -1449,7 +1885,7 @@ imagesArea.addEventListener("keydown", (e) => {
   const thumb = e.target.closest(".image-thumb");
   if(!thumb || e.target !== thumb) return;
   const key = thumb.dataset.key;
-  const img = workingImages.find(i => i.key === key);
+  const img = imageByKey(key);
   if(!img) return;
   const group = groupList(groupOf(img));
   const pos = group.indexOf(img);
@@ -1461,21 +1897,27 @@ imagesArea.addEventListener("keydown", (e) => {
   moveImage(key, target);
 });
 
-/* Ziehen und Ablegen. Eigener Datentyp, damit Dateien von aussen nicht stoeren. */
+/* Ziehen und Ablegen: Bilder (neu anordnen, in Ordner legen) und Ordner (in
+   einen anderen Ordner bzw. auf die oberste Ebene). Eigene Datentypen, damit
+   Dateien von aussen nicht stoeren. */
 const DRAG_TYPE = "application/x-travelfy-image";
+const FOLDER_DRAG = "application/x-travelfy-folder";
 let dragKey = null;
+let folderDragKey = null;
 
 function clearDropMarks(){
   imagesArea.querySelectorAll(".is-drop-before, .is-drop-after, .is-drop-list").forEach(el => el.classList.remove("is-drop-before", "is-drop-after", "is-drop-list"));
 }
 
-/** Ziel-Liste unter dem Zeiger (allgemein oder eine Station). */
-const dropListOf = (e) => e.target.closest?.(".image-list") || e.target.closest?.(".image-folder")?.querySelector(".image-list") || null;
+/** Ziel-Liste unter dem Zeiger: eine Bildliste oder die eigene Liste des Ordners darunter. */
+const dropListOf = (e) => e.target.closest?.(".image-list")
+  || e.target.closest?.(".image-folder")?.querySelector(":scope > .image-folder-body > .image-list") || imagesArea.querySelector(".library-root");
+const isShown = (el) => !!el && el.getClientRects().length > 0;
 
 /** Einfuegeplatz (Index in der Ziel-Liste ohne das gezogene Bild) und Markierung zum Zeiger. */
 function dropTarget(e, listEl){
-  const thumbs = [...listEl.querySelectorAll(".image-thumb")].filter(t => t.dataset.key !== dragKey);
-  if(!thumbs.length) return { index: 0, thumb: null, after: false };
+  const thumbs = [...listEl.querySelectorAll(":scope > .image-thumb")].filter(t => t.dataset.key !== dragKey);
+  if(!thumbs.length || !isShown(listEl)) return { index: 0, thumb: null, after: false };
   // Naechstes Bild zum Zeiger; links/rechts der Mitte entscheidet vorher/nachher
   let best = null, bestDist = Infinity;
   for(const t of thumbs){
@@ -1490,19 +1932,42 @@ function dropTarget(e, listEl){
   return { index: thumbs.indexOf(best) + (after ? 1 : 0), thumb: best, after };
 }
 
+/** Ziel-Ordner fuer einen gezogenen Ordner: der Ordner unter dem Zeiger, sonst oberste Ebene. */
+const folderDropOf = (e) => e.target.closest?.(".image-folder")?.dataset.folderKey || null;
+
 imagesArea.addEventListener("dragstart", (e) => {
+  if(readOnly) return;
   const thumb = e.target.closest?.(".image-thumb");
-  if(!thumb || readOnly){ return; }
-  dragKey = thumb.dataset.key;
-  e.dataTransfer.effectAllowed = "move";
-  e.dataTransfer.setData(DRAG_TYPE, dragKey);
-  e.dataTransfer.setData("text/plain", "");
-  closeImageMenu(false);
-  // erst nach dem Erzeugen des Zieh-Bildes abdunkeln
-  requestAnimationFrame(() => thumb.classList.add("is-dragging"));
+  if(thumb){
+    dragKey = thumb.dataset.key;
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData(DRAG_TYPE, dragKey);
+    e.dataTransfer.setData("text/plain", "");
+    closeImageMenu(false);
+    // erst nach dem Erzeugen des Zieh-Bildes abdunkeln
+    requestAnimationFrame(() => thumb.classList.add("is-dragging"));
+    return;
+  }
+  const head = e.target.closest?.(".image-folder-head");
+  if(head){
+    folderDragKey = head.closest(".image-folder").dataset.folderKey;
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData(FOLDER_DRAG, folderDragKey);
+    e.dataTransfer.setData("text/plain", "");
+    requestAnimationFrame(() => head.closest(".image-folder").classList.add("is-dragging"));
+  }
 });
 
 imagesArea.addEventListener("dragover", (e) => {
+  if(folderDragKey){
+    const target = folderDropOf(e);
+    if(target && isInside(target, folderDragKey)) return;     // nicht in sich selbst
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    clearDropMarks();
+    (target ? imagesArea.querySelector(`.image-folder[data-folder-key="${CSS.escape(target)}"]`) : imagesArea.querySelector(".library-root"))?.classList.add("is-drop-list");
+    return;
+  }
   if(!dragKey || !e.dataTransfer.types.includes(DRAG_TYPE)) return;
   e.preventDefault();
   const listEl = dropListOf(e);
@@ -1511,7 +1976,7 @@ imagesArea.addEventListener("dragover", (e) => {
   const t = dropTarget(e, listEl);
   clearDropMarks();
   if(t.thumb) t.thumb.classList.add(t.after ? "is-drop-after" : "is-drop-before");
-  else listEl.classList.add("is-drop-list");
+  else (isShown(listEl) ? listEl : listEl.closest(".image-folder"))?.classList.add("is-drop-list");
 });
 
 imagesArea.addEventListener("dragleave", (e) => {
@@ -1519,6 +1984,15 @@ imagesArea.addEventListener("dragleave", (e) => {
 });
 
 imagesArea.addEventListener("drop", (e) => {
+  if(folderDragKey){
+    e.preventDefault();
+    const f = folderByKey(folderDragKey);
+    const target = folderDropOf(e);
+    clearDropMarks();
+    folderDragKey = null;
+    if(f && target !== f.key && !(target && isInside(target, f.key))) moveFolder(f, target);
+    return;
+  }
   if(!dragKey || !e.dataTransfer.types.includes(DRAG_TYPE)) return;
   const listEl = dropListOf(e);
   if(!listEl) return;
@@ -1526,21 +2000,27 @@ imagesArea.addEventListener("drop", (e) => {
   const key = dragKey;
   const { index } = dropTarget(e, listEl);
   clearDropMarks();
-  const targetStation = listEl.dataset.station || null;
   const targetFolder = listEl.dataset.folder || null;
-  const img = workingImages.find(i => i.key === key);
-  if(img && groupOf(img) !== groupKey(targetStation, targetFolder)) moveImageToStation(key, targetStation, listEl.hidden ? null : index, targetFolder);
+  const img = imageByKey(key);
+  if(img && groupOf(img) !== targetFolder) moveImageToFolder(key, targetFolder, isShown(listEl) ? index : null);
   else moveImage(key, index);
 });
 
 imagesArea.addEventListener("dragend", () => {
   dragKey = null;
+  folderDragKey = null;
   clearDropMarks();
   imagesArea.querySelectorAll(".is-dragging").forEach(el => el.classList.remove("is-dragging"));
 });
 
 /* ---- Rechte: Rolle + Ampel ---- */
 let loadedTrip = null;
+
+/** Ungespeicherte Aenderungen merken - die Speichern-Knoepfe zeigen es mit einem Punkt. */
+function setDirty(on){
+  dirty = !!on;
+  tripForm.classList.toggle("is-dirty", dirty);
+}
 
 /** Felder sperren oder freigeben - beim Laden und bei jedem Wechsel der Ampel. */
 function applyAccess(){
@@ -1550,8 +2030,7 @@ function applyAccess(){
   document.body.classList.toggle("is-readonly", readOnly);
   tripForm.classList.toggle("is-readonly", readOnly);
   tripForm.querySelectorAll("input, textarea, select").forEach(el => { el.disabled = readOnly; });
-  cancelBtn.textContent = readOnly ? "Schliessen" : "Abbrechen";
-  saveTripBtn.hidden = readOnly;
+  cancelBtn.textContent = readOnly ? "Schliessen" : "Zur Übersicht";
   deleteTripBtn.hidden = readOnly || !loadedTrip;
   if(loadedTrip){
     const hint = !currentUser ? " – ohne Anmeldung: nur ansehen."
@@ -1560,6 +2039,7 @@ function applyAccess(){
     tripOwnerInfo.textContent = `Erfasst von ${loadedTrip.createdByName || "unbekannt"}${hint}`;
     tripOwnerInfo.hidden = false;
   }
+  if(readOnly && Picker && document.getElementById("pickDialog").open) document.getElementById("pickDialog").close();
   renderCategoryList();
   updateAddRow();
   renderStationList();
@@ -1575,10 +2055,10 @@ beforeViewModeChange = (nextViewOnly) => {
 };
 
 document.addEventListener("travelfy:modus", () => {
-  if(viewOnly && !tripId){ dirty = false; backToOverview(); return; }
+  if(viewOnly && !tripId){ setDirty(false); backToOverview(); return; }
   if(viewOnly && dirty){
     // Verworfene Aenderungen: gespeicherten Stand neu laden (Ampel bleibt Rot).
-    dirty = false;
+    setDirty(false);
     leaving = true;
     window.location.reload();
     return;
@@ -1604,27 +2084,27 @@ function fillForm(trip, options){
     tripPublishedInput.checked = !!trip.published;
     tripPublishFromInput.value = trip.publishFrom || "";
     workingCategories = (trip.categories || []).map(name => ({ key: makeId(), name }));
-    workingStations = (trip.stations || []).map(fromServer);
-    workingFolders = (trip.folders || []).map(f => ({ key: f.id, id: f.id, stationKey: f.stationId || null, name: f.name }));
-    favoriteKey = trip.favoriteStationId || null;
-    openStationKey = favoriteKey;          // Favorit ist beim Oeffnen gleich offen
     workingImages = (trip.images || []).map(i => ({ key: i.id, id: i.id, name: i.name, url: i.url, hasScene: !!i.hasScene,
       hasOriginal: !!i.hasOriginal, originalName: i.originalName || null, createdAt: i.createdAt || undefined,
-      stationKey: i.stationId || null, folderKey: i.folderId || null }));
+      folderKey: i.folderId || null }));
+    workingFolders = (trip.folders || []).map(f => ({ key: f.id, id: f.id, parentKey: f.parentId || null, name: f.name }));
+    workingStations = (trip.stations || []).map(fromServer);
+    favoriteKey = trip.favoriteStationId || null;
+    openStationKey = favoriteKey;          // Favorit ist beim Oeffnen gleich offen
   }else{
     detailHeading.textContent = "Neue Reise";
     document.title = "Travelfy – Neue Reise";
   }
   applyAccess();
-  renderImageList();
-  dirty = false;
+  setDirty(false);
   if(!readOnly) tripNameInput.focus();
 }
 
-/* ---- Speichern ---- */
-tripForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if(readOnly) return;
+/* ---- Speichern: Knopf in jedem Block (Allgemein und jeder Eintrag) ----
+   Speichert immer die ganze Reise und bleibt auf der Seite. */
+let saving = false;
+async function saveTrip(btn){
+  if(readOnly || saving) return;
   if(!tripNameInput.value.trim()){
     showStatus("Bitte einen Reisenamen eingeben.", "error");
     tripNameInput.focus();
@@ -1647,31 +2127,42 @@ tripForm.addEventListener("submit", async (e) => {
     return;
   }
 
-  saveTripBtn.disabled = true;
-  saveTripBtn.textContent = "Speichert…";
+  saving = true;
+  const buttons = () => [...tripForm.querySelectorAll("[data-save]")];
+  buttons().forEach(b => { b.disabled = true; });
+  if(btn) btn.textContent = "Speichert…";
   // Eingetippt, aber noch nicht hinzugefuegt: trotzdem mitspeichern.
   takePendingCategory();
   await takePendingStation();
   await Promise.all(pendingImageReads);
   await uploadQueue;     // laufende Sofort-Speicherungen abwarten (sonst doppelt)
 
-  const payload = tripPayload();
+  const name = tripNameInput.value.trim();
   const ok = await guard(async () => {
-    if(!tripId) await createTripNow();          // neue Reise samt Stationen
+    if(!tripId) await createTripNow();          // neue Reise samt Eintraegen
     // noch vorgemerkte Bilder (z. B. nach einem Fehler) jetzt einzeln speichern
     workingImages.filter(i => i.isNew && !i.saving && i.dataUrl).forEach(i => storeImageNow(i, null, "Bild"));
     await uploadQueue;
-    await API.put(`/trips/${enc(tripId)}`, tripPayload());
+    const saved = await API.put(`/trips/${enc(tripId)}`, tripPayload());
+    workingStations.forEach((st, i) => { if(!st.id && saved.stations[i]) st.id = saved.stations[i].id; });
+    if(loadedTrip) loadedTrip = { ...loadedTrip, ...saved, canEdit: loadedTrip.canEdit };
     if(workingImages.some(i => i.isNew)) throw new Error("Nicht alle Bilder konnten gespeichert werden – bitte erneut versuchen.");
   });
-  if(ok){
-    dirty = false;
-    flashStatus(`Reise „${payload.name}" gespeichert.`);
-    backToOverview();
-    return;
+  saving = false;
+  buttons().forEach(b => { b.disabled = false; b.textContent = b.dataset.label || "Speichern"; });
+  if(!ok) return;
+  setDirty(false);
+  showStatus(`Reise „${name}“ gespeichert.`, "success");
+  if(btn && btn.isConnected){
+    btn.textContent = "✓ Gespeichert";
+    setTimeout(() => { if(!saving) btn.textContent = btn.dataset.label || "Speichern"; }, 1800);
   }
-  saveTripBtn.disabled = false;
-  saveTripBtn.textContent = "Speichern";
+}
+
+// Enter in einem Feld oder der Knopf im Block "Allgemein"
+tripForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  saveTrip(e.submitter && e.submitter.matches("[data-save]") ? e.submitter : null);
 });
 
 /* ---- Loeschen ---- */
@@ -1680,7 +2171,7 @@ deleteTripBtn.addEventListener("click", async () => {
   if(!window.confirm(`Reise "${tripNameInput.value}" unwiderruflich löschen?`)) return;
   const ok = await guard(() => API.del(`/trips/${enc(tripId)}`));
   if(ok){
-    dirty = false;
+    setDirty(false);
     flashStatus("Reise gelöscht.");
     backToOverview();
   }

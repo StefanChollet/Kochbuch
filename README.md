@@ -62,7 +62,8 @@ travelfy.sqlite  die Datenbank (wird beim ersten Start angelegt, nicht im Repo)
 |---|---|
 | `trips` | Name, Kurzbeschreibung, Reiseziel, Von/Bis (`JJJJ-MM-TT`), Reisebericht, Ersteller (`created_by` → `accounts`), Zeitstempel |
 | `trip_categories` | Reiseart, höchstens eine je Reise, `ON DELETE CASCADE` |
-| `stations` | Stationen (Name, von/bis `date_from`/`date_to`, Notiz, Bericht) in Reihenfolge, `ON DELETE CASCADE` |
+| `stations` | Einträge (Typ `kind`, Name, von/bis, Notiz, Inhalt `blocks`, Diashow `slides`, Karte `map_data`) in Reihenfolge, `ON DELETE CASCADE` |
+| `image_folders` | Ordner der Bildverwaltung je Reise, verschachtelt über `parent_id` |
 | `images` | nur **Metadaten** der Bilder: Name, MIME-Typ, Grösse, Dateiname (`file`), Zeichenblatt-Datei (`scene_file`), Reihenfolge, Erstellzeit; `ON DELETE CASCADE` |
 
 **Bilddaten liegen als Dateien**, nicht in der Datenbank: im Bilder-Ordner
@@ -157,50 +158,109 @@ Ferien-Symbol) und dem Zeitraum („läuft gerade“ / „geplant“ / „vergan
 
 ## Stationen: Einträge mit Typen
 
-Reihenfolge der Detailseite: Kopfbereich (allgemeine Angaben) → **Stationen** →
-Allgemeine Bilder. Einen eigenen Reisebericht-Block gibt es nicht mehr.
+Reihenfolge der Detailseite: Kopfbereich → *Allgemein* (nur beim Bearbeiten) →
+**Stationen** → **Bildverwaltung** (nur beim Bearbeiten).
 
 Der Block Stationen ist eine **Liste von Einträgen** mit Typ:
 
 | Typ | Inhalt |
 |---|---|
-| 📍 Station | Name, von, bis, Notiz, Bericht, Bilder |
-| 🧭 Reiseübersicht | **automatisch**: Titel, Ziel, Zeitraum, Dauer, Reiseart, Anzahl Bilder und alle anderen Einträge (anklickbar); dazu eigener Text und Bilder |
-| 📝 Reisebericht | Name, optional von/bis, langer Text, Bilder |
-| 🗺 Karte | OpenStreetMap-Karte mit nummerierten Orten, optional als Route verbunden; Notizen, Bilder |
+| 📍 Station | Name, von, bis, Notiz, Text- und Bildblöcke |
+| 🧭 Reiseübersicht | **automatisch**: Titel, Ziel, Zeitraum, Dauer, Reiseart, Anzahl Bilder und alle anderen Einträge (anklickbar); dazu eigene Blöcke |
+| 📝 Reisebericht | Name, optional von/bis, Text- und Bildblöcke |
+| 🗺 Karte | OpenStreetMap-Karte mit nummerierten Orten, optional als Route verbunden; darunter Blöcke |
+| 🎞 Diashow | ausgewählte Bilder in eigener Reihenfolge, Übergang je Show (je Bild änderbar) |
 
 - **Ansehen:** die ganze Zeile ist ein Link – Klick öffnet den Block (nochmals Klick
   schliesst). Immer nur ein Block ist offen; **↑ Zur Liste** führt zurück.
 - **Bearbeiten (Grün):** Ziehen am Griff ⠿ oder **↑/↓** ordnet neu (sofort
   gespeichert, `PUT /api/trips/:id/station-order`), **☆/★** markiert den **Favoriten**
   (sofort, `PUT /api/trips/:id/favorite`) – er ist beim Öffnen der Reise gleich offen.
-  Knopf „Öffnen ▸“ je Zeile.
-- **Neuer Eintrag:** Typ wählen, Name (bei Übersicht/Bericht/Karte optional), bei
+- **Neuer Eintrag:** Typ wählen, Name (ausser bei Station optional), bei
   Station/Bericht von/bis → „Hinzufügen“ (sofort angelegt, Block öffnet sich).
   **„🗓 Für jeden Tag eine Station anlegen“** erzeugt fehlende Tage als Stationen.
-- **Karte** (`public/karte.js`, ohne fremde Bibliothek): ziehen verschiebt, Mausrad,
-  Doppelklick oder +/− zoomt, ⤢ zeigt alle Orte. Beim Bearbeiten setzt ein Klick in
-  die Karte einen Ort; die **Ortssuche** fragt nominatim.openstreetmap.org (nur der
-  Suchbegriff wird gesendet). Orte benennen, mit ↑/↓ ordnen, ✕ entfernen; „Orte als
-  Route verbinden“. Kacheln von tile.openstreetmap.org (Quellenangabe unten rechts).
-  Die CSP erlaubt genau diese zwei Adressen. Gespeichert mit *Speichern* als JSON in
-  `stations.map_data` (`{places:[{name,lat,lng}], route, view}`).
-- **Bilder-Ordner** gibt es in jedem Eintrag und bei den allgemeinen Bildern
-  (**📁 Ordner**). Ein Ordner ist auf-/zuklappbar und hat ▶ Dia-Show, 📷＋ (direkt
-  hineinladen), ✎ Umbenennen, ✕ Entfernen (Bilder bleiben, ohne Ordner). Bilder per
-  **Ziehen** oder Menü ⋯ („📁 …“ / „→ ohne Ordner“ / „→ anderer Eintrag“) verschieben
-  – alles sofort gespeichert. Leere Ordner sieht nur, wer bearbeitet.
-- **Dia-Shows** laufen Ordner für Ordner: je Eintrag (Titelfolie mit Typ, Name,
-  von – bis), **▶ Dia-Show aller Einträge** und unten *Dia-Show erstellen* (alles).
-- Entfernen eines Eintrags (✕, mit Rückfrage, sofort): seine Bilder werden
-  allgemeine Bilder, seine Ordner entfallen. Name, Daten, Texte und Karten werden
-  mit *Speichern* gesichert.
-- Datenbank Schema 10: `stations.kind` (station/overview/report/map),
-  `stations.map_data`, `trips.favorite_station_id`, Tabelle `image_folders`
-  (`station_id` NULL = allgemein), `images.folder_id`. Beim ersten Start wird der
-  bisherige Reisebericht einer Reise (`trips.long_text`) ein Eintrag „Reisebericht“.
-  API: `POST /api/trips/:id/folders` (`{stationId, name}`), `PUT|DELETE /api/folders/:id`,
-  `PUT /api/images/:id/station` (`{ stationId, folderId }`).
+- **Speichern steht in jedem Block:** *💾 Speichern* unten im Block *Allgemein* und
+  in jedem geöffneten Eintrag. Gespeichert wird immer die ganze Reise, die Seite
+  bleibt offen (kein Sprung zur Übersicht). Ein roter Punkt am Knopf zeigt
+  ungespeicherte Änderungen. Enter in einem Eingabefeld speichert ebenfalls.
+
+### Inhalt: Text- und Bildblöcke
+
+Station, Reisebericht, Übersicht und Karte bestehen aus **Blöcken**:
+
+- **Textabschnitt:** freier Text, Leerzeile = neuer Absatz.
+- **Bild:** aus der Bildverwaltung gewählt, **Position** *Rechts* oder *Links* (der
+  folgende Text fliesst daneben) oder *Ganze Breite*, optional **Bildlegende**. Klick
+  auf das Vorschaubild wählt ein anderes Bild.
+- Je Block: **＋ Text / ＋ Bild** fügt darunter ein, **↑/↓** verschiebt, **✕** entfernt
+  (Text mit Inhalt nach Rückfrage). Unten fügen *＋ Textabschnitt* / *＋ Bild aus der
+  Bildverwaltung* am Ende an. **👁 Vorschau** zeigt den Block wie beim Ansehen.
+- Beim Ansehen: Absätze, Bilder umflossen bzw. in ganzer Breite, Klick vergrössert.
+  Auf dem Handy stehen alle Bilder in ganzer Breite.
+- Gespeichert in `stations.blocks` als JSON:
+  `[{type:"text", text} | {type:"image", imageId, align: left|right|full, caption}]`.
+  Der Server prüft jeden Block; ein Bild, das es in der Reise nicht (mehr) gibt,
+  fällt weg.
+
+### Diashow
+
+- **＋ Bilder auswählen** öffnet das Auswahlfenster (mehrere, Reihenfolge wie die
+  Nummern); die Bilder werden hinten angehängt. Ordnen per **Ziehen** oder **← →**,
+  **✕** nimmt ein Bild aus der Show (es bleibt in der Bildverwaltung).
+- **Übergang (Standard)**: Überblenden, Schieben, Zoomen oder Ohne Übergang; dazu
+  **Anzeige je Bild** und **Dauer des Übergangs** in Sekunden. Unter jedem Bild lässt
+  sich der Übergang **zu diesem Bild** ändern („Standard“ = der der Show).
+- **▶ Abspielen** (beim Ansehen: *▶ Dia-Show abspielen*) – Details unter
+  [Dia-Show](#dia-show).
+- Gespeichert in `stations.slides`:
+  `{effect, duration, transition, slides:[{imageId, effect}]}`.
+
+### Karte
+
+`public/karte.js`, ohne fremde Bibliothek: ziehen verschiebt, Mausrad, Doppelklick
+oder +/− zoomt, ⤢ zeigt alle Orte. Beim Bearbeiten setzt ein Klick in die Karte
+einen Ort; die **Ortssuche** fragt nominatim.openstreetmap.org (nur der Suchbegriff
+wird gesendet). Orte benennen, mit ↑/↓ ordnen, ✕ entfernen; „Orte als Route
+verbinden“. Kacheln von tile.openstreetmap.org (Quellenangabe unten rechts). Die CSP
+erlaubt genau diese zwei Adressen. Gespeichert als JSON in `stations.map_data`
+(`{places:[{name,lat,lng}], route, view}`).
+
+### Bildverwaltung
+
+Alle Bilder einer Reise liegen in **einer Bildverwaltung** – nur beim Bearbeiten
+sichtbar (beim Ansehen erscheinen Bilder nur in Einträgen und Diashows).
+
+- **📷 Bilder hochladen**, **🎨 Zeichnen**, **📁 Neuer Ordner** oben; je Ordner
+  📷＋ (direkt hineinladen), 🎨, **📁＋ Unterordner**, ✎ Umbenennen, ✕ Entfernen
+  (Bilder und Unterordner rutschen eine Ebene höher, nichts wird gelöscht).
+  Ordner sind auf-/zuklappbar und beliebig verschachtelt.
+- Bilder per **Ziehen** in einen Ordner legen oder neu anordnen, oder Menü **⋯**
+  („In Ordner legen“, sortieren, Titelbild, Zeichenblatt, löschen). **Ordner ziehen**
+  (an der Kopfzeile) legt sie in einen anderen Ordner bzw. auf die oberste Ebene –
+  nie in sich selbst. Alles sofort gespeichert.
+- **↗ n** am Bild: in wie vielen Einträgen/Diashows es verwendet wird (Tooltip
+  nennt sie). Löschen fragt nach und nimmt es dort heraus.
+- **Auswahlfenster** (in Einträgen und Diashows): Bilder nach Ordnern gruppiert,
+  Filter „Ordner“, **📷 Hochladen** direkt im Fenster (neue Bilder sind gleich
+  gewählt). Einzelwahl: Doppelklick übernimmt sofort.
+- Wird ein Bild ersetzt (Zeichenblatt bearbeitet, Original wiederhergestellt),
+  folgen alle Verweise in Blöcken und Diashows der neuen Bild-id.
+- Entfernen eines Eintrags (✕, mit Rückfrage, sofort): die Bilder bleiben in der
+  Bildverwaltung.
+
+### Datenbank
+
+- **Schema 11:** `stations.blocks`, `stations.slides`, Typ `slideshow`,
+  `image_folders.parent_id`. `images.station_id` und `image_folders.station_id`
+  werden nicht mehr benutzt (immer NULL). Beim ersten Start: der Text jedes Eintrags
+  wird ein Textblock, seine bisherigen Bilder Bildblöcke (ganze Breite); hatte ein
+  Eintrag Bilder oder Ordner, bekommt die Bildverwaltung einen Ordner mit seinem
+  Namen (seine Ordner werden Unterordner). Allgemeine Bilder bleiben ohne Ordner.
+  API: `POST /api/trips/:id/folders` (`{parentId, name}`), `PUT /api/folders/:id`
+  (`{name}` und/oder `{parentId}`), `DELETE /api/folders/:id`,
+  `PUT /api/images/:id/folder` (`{folderId}`).
+- Schema 10: `stations.kind`, `stations.map_data`, `trips.favorite_station_id`;
+  der frühere Reisebericht der Reise (`trips.long_text`) wurde ein Eintrag.
 - Schema 7 (`stations.date_from`, `date_to`): ein Datum, das früher allein in der
   Notiz stand, wurde zu von/bis.
 
@@ -240,42 +300,36 @@ oder ein Absturz danach lassen sie bestehen.
 
 ## Bilder ordnen
 
-Die Reihenfolge im Block *Bilder* ist die gespeicherte Reihenfolge
-(`images.position`); jede Änderung wird **sofort** gespeichert (siehe oben).
+Die Reihenfolge in der Bildverwaltung ist die gespeicherte Reihenfolge
+(`images.position`, je Ordner); jede Änderung wird **sofort** gespeichert (siehe oben).
 
-- **Ziehen und Ablegen:** ein Bild mit der Maus an eine andere Stelle ziehen – ein
-  gelber Balken zeigt, wo es landet. Von aussen hereingezogene Dateien lösen kein
-  Umordnen aus.
+- **Ziehen und Ablegen:** ein Bild an eine andere Stelle oder in einen anderen Ordner
+  ziehen – ein gelber Balken zeigt, wo es landet. Von aussen hereingezogene Dateien
+  lösen kein Umordnen aus.
 - **Kontextmenü** (Rechtsklick, Knopf **⋯** oben links am Bild – praktisch auf dem
   Handy –, oder Taste *Kontextmenü* bzw. Umschalt+F10 am Bild):
   - *Neu anordnen:* an den Anfang, einen Platz nach vorne/hinten, ans Ende
-  - *Alle Bilder sortieren:* älteste/neueste zuerst (Entstehungszeit wie in der
-    Dia-Show; noch ungespeicherte Bilder kommen ans Ende), Name A–Z / Z–A
-    (natürliche Sortierung: „Bild 2“ vor „Bild 10“)
-  - Vergrössern, Zeichenblatt bearbeiten, Bild entfernen
+  - *Bilder dieses Ordners sortieren:* älteste/neueste zuerst (noch ungespeicherte
+    Bilder kommen ans Ende), Name A–Z / Z–A (natürliche Sortierung)
+  - *In Ordner legen*, Titelbild, Vergrössern, Zeichenblatt bearbeiten, Bild löschen
 - **Tastatur:** Tab wählt ein Bild, Enter vergrössert, Alt+Pfeil verschiebt um einen
   Platz, Alt+Pos1/Ende an den Anfang/ans Ende; im Menü Pfeiltasten, Enter, Esc.
-- Bei roter Ampel oder nur Leserecht: kein Ziehen, im Menü nur *Vergrössern*.
-- Die **Dia-Show** spielt die Bilder genau in dieser Reihenfolge ab (auch schon vor
-  dem Speichern). Chronologisch: vorher *Älteste zuerst* wählen.
 
 ## Dia-Show
 
-Auf der Detailseite ganz unten links: **▶ Dia-Show erstellen** (`public/diashow.js`) –
-auch bei roter Ampel, weil sie nur anzeigt.
+Eine Dia-Show ist ein **Eintrag vom Typ 🎞 Diashow** (siehe oben) – es gibt keine
+Dia-Show je Eintrag oder Ordner mehr. Abspielen (`public/diashow.js`,
+`Diashow.play(slides, settings)`) geht auch bei roter Ampel und ohne Anmeldung.
 
-1. **Einstellungen:** alle Bilder der Reise – Fotos und mit *Zeichnen* erstellte
-   Zeichenblätter – in der Reihenfolge des Blocks *Bilder* (siehe
-   [Bilder ordnen](#bilder-ordnen)), als nummerierte Leiste. Einstellbar: **Anzeige pro Bild** (Standard 10 s),
-   **Übergang** (Standard 2 s, 0 = harter Schnitt) und **Art des Übergangs**
-   (Überblenden, Schieben, Zoomen). Die Werte werden im Browser gemerkt.
-2. **Starten:** Vollbild, jedes Bild so gross wie möglich (Seitenverhältnis bleibt),
-   in einer **Endlosschleife** – die Show endet nur von Hand: **⏹ Stopp** oder **Esc**
-   (bzw. Vollbild verlassen). **⏸/▶** oder Leertaste pausiert und setzt fort,
-   **⏮ ⏭** bzw. ← → blättern. Die Bedienleiste und der Mauszeiger blenden sich nach
-   4 s Ruhe aus; Maus bewegen holt sie zurück. Der Bildschirm bleibt während der
-   Show an (Wake Lock, wo der Browser es kann).
-3. Danach lässt sich die Show beliebig oft neu starten.
+- Vollbild, jedes Bild so gross wie möglich (Seitenverhältnis bleibt), in einer
+  **Endlosschleife** – die Show endet nur von Hand: **⏹ Stopp** oder **Esc** (bzw.
+  Vollbild verlassen). **⏸/▶** oder Leertaste pausiert und setzt fort, **⏮ ⏭** bzw.
+  ← → blättern.
+- Übergang des hereinkommenden Bildes: sein eigener, sonst der Standard der Show;
+  *Ohne Übergang* = harter Schnitt.
+- Die Bedienleiste und der Mauszeiger blenden sich nach 4 s Ruhe aus; Maus bewegen
+  holt sie zurück. Der Bildschirm bleibt während der Show an (Wake Lock, wo der
+  Browser es kann).
 
 ## Zeichenblatt
 
@@ -429,7 +483,11 @@ Basis `/api`, JSON. Fehler als `{ "error": "..." }`.
 | `GET` | `/api/trip-filters` | Auswahl für die Filter |
 | `POST` | `/api/trips` | Reise anlegen |
 | `GET` `PUT` `DELETE` | `/api/trips/:id` | Reise lesen / ersetzen / löschen |
-| `POST` | `/api/trips/:id/images` | ein Bild sofort speichern: `{ name, dataUrl, scene?, createdAt?, replaces? }` – angehängt, oder mit `replaces` an der Stelle dieses Bildes (Erstellzeit bleibt) |
+| `POST` | `/api/trips/:id/images` | ein Bild sofort speichern: `{ name, dataUrl, scene?, createdAt?, replaces?, folderId? }` – angehängt, oder mit `replaces` an der Stelle dieses Bildes (Erstellzeit, Ordner und Verweise bleiben) |
+| `POST` | `/api/trips/:id/stations` · `DELETE /api/stations/:id` | Eintrag sofort anlegen / entfernen |
+| `PUT` | `/api/trips/:id/station-order` · `/api/trips/:id/favorite` · `/api/trips/:id/cover` | Reihenfolge der Einträge, Favorit, Titelbild |
+| `POST` · `PUT` `DELETE` | `/api/trips/:id/folders` · `/api/folders/:id` | Ordner der Bildverwaltung anlegen (`{parentId, name}`) / umbenennen oder verschieben / entfernen |
+| `PUT` | `/api/images/:id/folder` | Bild in einen Ordner legen: `{ folderId }` |
 | `PUT` | `/api/trips/:id/image-order` | Reihenfolge sofort speichern: `{ ids: [...] }` – nicht genannte Bilder bleiben dahinter, nichts wird gelöscht |
 | `GET` | `/api/images/:id` | Bildbytes (nur für Reisen, die man sehen darf) |
 | `DELETE` | `/api/images/:id` | ein Bild sofort endgültig löschen |

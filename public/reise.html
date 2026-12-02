@@ -103,6 +103,10 @@
         </div>
         <ul id="categoryList" class="item-list"></ul>
         <p id="categoryEmptyState" class="empty-state empty-state-small" hidden>Noch keine Reiseart erfasst.</p>
+        <!-- Speichern direkt beim Block: speichert die ganze Reise, die Seite bleibt offen -->
+        <div class="block-save">
+          <button type="submit" class="btn btn-primary" data-save data-label="💾 Speichern" title="Ganze Reise speichern – du bleibst hier">💾 Speichern</button>
+        </div>
       </fieldset>
 
       <!-- Eintraege: Stationen, Reiseuebersicht, Reisebericht, Karten - Ansehen: Zeile oeffnet den Block; Bearbeiten: ordnen, Favorit -->
@@ -118,6 +122,7 @@
             <option value="overview">🧭 Reiseübersicht</option>
             <option value="report">📝 Reisebericht</option>
             <option value="map">🗺 Karte</option>
+            <option value="slideshow">🎞 Diashow</option>
           </select>
           <input type="text" id="stationNameInput" placeholder="Name" maxlength="80" aria-label="Name des neuen Eintrags">
           <label class="station-add-date"><span>von</span><input type="date" id="stationFromInput" aria-label="Neuer Eintrag von"></label>
@@ -126,33 +131,28 @@
         </div>
         <!-- Block der geoeffneten Station (immer nur einer sichtbar) -->
         <ul id="stationList" class="station-list"></ul>
-        <!-- Am Schluss: alle Stationen nacheinander, jede mit Titelfolie -->
-        <div class="station-slides-all">
-          <button type="button" id="allStationsSlideBtn" class="btn btn-secondary" hidden title="Alle Einträge nacheinander als Dia-Show – jeder beginnt mit einer Titelfolie">▶ Dia-Show aller Einträge</button>
-        </div>
       </fieldset>
 
-      <fieldset class="field-group">
-        <legend>Allgemeine Bilder</legend>
-        <p class="group-hint">Bilder ohne Eintrag – über das Menü ⋯ oder per Ziehen einem Eintrag oder Ordner zuordnen.</p>
-        <div class="general-image-tools">
-          <label class="upload-label" for="imageInput">Bild(er) hochladen</label>
-          <button type="button" class="btn btn-secondary btn-small write-only" data-action="new-folder" data-station="" title="Ordner für die allgemeinen Bilder anlegen">📁 Ordner</button>
+      <!-- Bildverwaltung: alle Bilder der Reise in Ordnern mit Unterordnern - nur beim Bearbeiten.
+           Eintraege und Diashows waehlen ihre Bilder von hier (Auswahlfenster). -->
+      <fieldset class="field-group edit-only" id="libraryBlock">
+        <legend>Bildverwaltung <small class="library-count" id="libraryCount"></small></legend>
+        <p class="group-hint">Alle Bilder der Reise. Ordner und Unterordner halten Ordnung – in Einträgen und Diashows wählst du die Bilder von hier aus. Ziehen legt Bilder (und Ordner) in einen Ordner, Menü ⋯ bietet mehr. Hier erscheint nichts beim Ansehen.</p>
+        <div class="library-tools">
+          <label class="btn btn-secondary btn-small">📷 Bilder hochladen
+            <input type="file" id="imageInput" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" multiple hidden>
+          </label>
+          <button type="button" class="btn btn-secondary btn-small" data-action="library-draw" title="Zeichenblatt öffnen: Linien, Text, Kreise, Quadrate, Dreiecke und Fotos">🎨 Zeichnen</button>
+          <button type="button" class="btn btn-secondary btn-small" data-action="new-folder" title="Ordner auf der obersten Ebene anlegen">📁 Neuer Ordner</button>
         </div>
-        <input type="file" id="imageInput" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" multiple>
-        <div id="imageList" class="image-area" data-station=""></div>
+        <div id="imageList" class="library"></div>
       </fieldset>
 
       <div class="form-actions">
         <div class="push-left action-group">
-          <!-- Dia-Show: alle Bilder der Reise bildschirmfuellend, auch bei roter Ampel (nur ansehen) -->
-          <button type="button" id="slideBtn" class="btn btn-secondary" title="Alle Bilder der Reise als Dia-Show im Vollbild abspielen">▶ Dia-Show erstellen</button>
           <button type="button" id="deleteTripBtn" class="btn btn-danger-ghost write-only" hidden>Reise löschen</button>
-          <!-- Zeichenblatt: Linien, Text, Formen, Fotos in Formen -> wird ein Bild der Reise -->
-          <button type="button" id="drawBtn" class="btn btn-secondary write-only" title="Zeichenblatt öffnen: Linien, Text, Kreise, Quadrate, Dreiecke und Fotos">🎨 Zeichnen</button>
         </div>
         <button type="button" id="cancelBtn" class="btn btn-ghost">Abbrechen</button>
-        <button type="submit" id="saveTripBtn" class="btn btn-primary write-only">Speichern</button>
       </div>
     </form>
   </section>
@@ -329,38 +329,25 @@
   <img id="imageLightboxImg" src="data:," alt="">
 </div>
 
-<!-- ============ Dia-Show: Einstellungen ============ -->
-<dialog id="slideDialog" class="app-dialog slide-dialog" aria-labelledby="slideTitle">
+<!-- ============ Auswahlfenster: Bilder aus der Bildverwaltung ============ -->
+<dialog id="pickDialog" class="app-dialog pick-dialog" aria-labelledby="pickTitle">
   <div class="dialog-body">
     <div class="dialog-head">
-      <h2 id="slideTitle">Dia-Show erstellen</h2>
+      <h2 id="pickTitle">Bilder auswählen</h2>
       <button type="button" class="btn btn-ghost" data-close aria-label="Schliessen">✕</button>
     </div>
-    <p class="panel-sub" id="slideInfo"></p>
-    <ol class="slide-strip" id="slideStrip" aria-label="Reihenfolge der Bilder"></ol>
-    <div class="slide-settings">
-      <label class="field">
-        <span>Anzeige pro Bild (Sekunden)</span>
-        <input type="number" id="slideDuration" min="1" max="600" step="1" value="10" inputmode="numeric">
-      </label>
-      <label class="field">
-        <span>Übergang zum nächsten Bild (Sekunden)</span>
-        <input type="number" id="slideTransition" min="0" max="10" step="0.5" value="2" inputmode="decimal">
-      </label>
-      <label class="field">
-        <span>Art des Übergangs</span>
-        <select id="slideEffect">
-          <option value="fade">Überblenden</option>
-          <option value="slide">Schieben</option>
-          <option value="zoom">Zoomen</option>
-        </select>
+    <div class="pick-tools">
+      <label class="pick-folder"><span>Ordner</span> <select id="pickFolder"></select></label>
+      <label class="btn btn-secondary btn-small">📷 Hochladen
+        <input type="file" id="pickUpload" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" multiple hidden>
       </label>
     </div>
-    <p class="draw-color-note">Die Show läuft im Vollbild in einer Endlosschleife, bis du sie stoppst (⏹ oder Esc). Leertaste: Pause/Weiter, ← →: Bild zurück/vor.</p>
+    <p class="panel-sub" id="pickInfo" aria-live="polite"></p>
+    <div class="pick-grid" id="pickGrid"></div>
     <p class="app-status dialog-status" role="status" aria-live="polite" hidden></p>
     <div class="dialog-actions">
       <button type="button" class="btn btn-ghost" data-close>Abbrechen</button>
-      <button type="button" class="btn btn-primary" id="slideStartBtn">▶ Starten</button>
+      <button type="button" class="btn btn-primary" id="pickApplyBtn" disabled>Übernehmen</button>
     </div>
   </div>
 </dialog>
