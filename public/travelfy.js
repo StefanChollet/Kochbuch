@@ -144,6 +144,13 @@ function phaseChip(phase){
   return phase ? `<span class="phase-chip phase-${phase}">${PHASE_LABELS[phase]}</span>` : "";
 }
 
+/** Freigabe-Schild: freigegeben (fuer alle sichtbar) oder vorterminiert (ab Datum). */
+function publishChip(trip){
+  if(!trip.published) return "";
+  if(trip.isPublic) return `<span class="phase-chip phase-published" title="Für alle sichtbar – auch ohne Anmeldung">🌍 freigegeben</span>`;
+  return `<span class="phase-chip phase-pending" title="Wird an diesem Tag für alle sichtbar">🕒 ab ${escapeHtml(formatDate(trip.publishFrom))}</span>`;
+}
+
 function appendTripRow(trip){
   const tr = document.createElement("tr");
   tr.dataset.id = trip.id;
@@ -157,7 +164,7 @@ function appendTripRow(trip){
       ${sub ? `<span class="trip-name-sub">${sub}</span>` : ""}
     </td>
     <td class="dest-cell col-dest">${escapeHtml(trip.destination || "–")}</td>
-    <td class="date-cell">${escapeHtml(formatRange(trip.startDate, trip.endDate) || "–")}${phaseChip(trip.phase)}${trip.published ? `<span class="phase-chip phase-published" title="Für alle freigegeben – auch ohne Anmeldung sichtbar">🌍 freigegeben</span>` : ""}</td>
+    <td class="date-cell">${escapeHtml(formatRange(trip.startDate, trip.endDate) || "–")}${phaseChip(trip.phase)}${publishChip(trip)}</td>
     <td class="owner-cell">${escapeHtml(trip.createdByName || "–")}</td>
     <td class="menu-cell">${tripActions(trip)}</td>
   `;

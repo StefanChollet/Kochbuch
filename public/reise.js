@@ -15,6 +15,7 @@ const tripStartDateInput = document.getElementById("tripStartDate");
 const tripEndDateInput = document.getElementById("tripEndDate");
 const tripLongTextInput = document.getElementById("tripLongText");
 const tripPublishedInput = document.getElementById("tripPublished");
+const tripPublishFromInput = document.getElementById("tripPublishFrom");
 const categoryList = document.getElementById("categoryList");
 const categoryEmptyState = document.getElementById("categoryEmptyState");
 const categoryNameInput = document.getElementById("categoryNameInput");
@@ -87,7 +88,7 @@ function renderHero(){
   heroEls.phase.textContent = { running: "● läuft gerade", past: "vergangen", future: "geplant" }[phase] || "";
   heroEls.phase.className = `hero-chip hero-phase phase-${phase}`;
   heroEls.phase.hidden = !phase;
-  document.getElementById("heroPublished").hidden = !tripPublishedInput.checked;
+  renderPublish();
   const dest = tripDestinationInput.value.trim();
   heroEls.dest.textContent = dest ? `📍 ${dest}` : "";
   heroEls.dest.hidden = !dest;
@@ -109,6 +110,24 @@ function renderHero(){
 [tripNameInput, tripShortDescInput, tripDestinationInput, tripStartDateInput, tripEndDateInput]
   .forEach(input => input.addEventListener("input", renderHero));
 tripPublishedInput.addEventListener("change", () => { dirty = true; renderHero(); });
+tripPublishFromInput.addEventListener("input", renderHero);
+
+/** Freigabe: Schild im Kopfbereich und Hinweis beim Schalter (sofort / ab Datum / nicht freigegeben). */
+function renderPublish(){
+  const on = tripPublishedInput.checked;
+  const from = tripPublishFromInput.value;
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const pending = on && from && from > todayIso;
+  const chip = document.getElementById("heroPublished");
+  chip.hidden = !on;
+  chip.textContent = pending ? `🕒 freigegeben ab ${formatDate(from)}` : "🌍 freigegeben";
+  chip.classList.toggle("is-pending", !!pending);
+  tripPublishFromInput.disabled = readOnly || !on;
+  document.getElementById("publishHint").textContent = !on ? "Nicht freigegeben."
+    : pending ? `Für alle sichtbar ab ${formatDate(from)} – bis dahin nur für dich und den Admin.`
+    : "Für alle sichtbar – auch ohne Anmeldung.";
+}
 
 /** Reiseart-Kacheln mit Ferien-Symbol - ein Klick waehlt sie (hoechstens eine). */
 function renderCategoryTiles(){
@@ -700,6 +719,7 @@ function tripPayload(){
     endDate: tripEndDateInput.value,
     longText: tripLongTextInput.value,
     published: tripPublishedInput.checked,
+    publishFrom: tripPublishedInput.checked ? tripPublishFromInput.value : "",
     categories: workingCategories.map(c => c.name),
     stations: workingStations.map(s => ({ id: s.id || undefined, name: s.name, note: s.note, dateFrom: s.dateFrom, dateTo: s.dateTo, report: s.report || "" })),
   };
@@ -1239,6 +1259,7 @@ function fillForm(trip, options){
     tripEndDateInput.value = trip.endDate || "";
     tripLongTextInput.value = trip.longText || "";
     tripPublishedInput.checked = !!trip.published;
+    tripPublishFromInput.value = trip.publishFrom || "";
     workingCategories = (trip.categories || []).map(name => ({ key: makeId(), name }));
     workingStations = (trip.stations || []).map(fromServer);
     workingImages = (trip.images || []).map(i => ({ key: i.id, id: i.id, name: i.name, url: i.url, hasScene: !!i.hasScene,

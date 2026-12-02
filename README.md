@@ -90,24 +90,26 @@ Anmeldeseite hat „Ohne Anmeldung weiter“).
 **Zeitraum einer Reise** (heutiges Datum in `TRAVELFY_TZ`, Standard Europe/Zurich):
 *laufend* = Von ≤ heute ≤ Bis · *vergangen* = Bis (ohne Bis: Von) vor heute ·
 *zukünftig* = Von nach heute **oder ohne Datum**. Die Übersicht zeigt ihn als
-Schild „läuft“ / „vergangen“ / „geplant“.
+Schild „läuft“ / „vergangen“ / „geplant“. **Sichtbar** macht eine Reise nur die
+**Freigabe** – der Zeitraum nicht (auch laufende und vergangene Reisen sehen
+andere nur, wenn sie freigegeben sind).
 
 | | jeder (ohne Anmeldung) | Mutation (`rw`) | admin (stefan, id 0) |
 |---|---|---|---|
-| zukünftige, eigene | – | sehen, bearbeiten (Grün) | alles |
-| zukünftige, fremde | – | – | alles |
-| zukünftige, **freigegeben** | sehen | sehen (eigene auch bearbeiten) | alles |
-| laufende, eigene | – | sehen (Rot), bearbeiten (Grün) | alles |
-| laufende, fremde | sehen | sehen (nur Rot) | alles |
-| vergangene | sehen | sehen – auch eigene nicht mehr ändern | alles |
+| eigene Reisen | – | sehen; bearbeiten (Grün), solange nicht vergangen | alles |
+| fremde, **freigegeben** (Datum erreicht) | sehen | sehen (nur Rot) | alles |
+| fremde, nicht freigegeben / Datum noch nicht erreicht | – | – | alles |
 | Reise erfassen | – | ja (gehört ihm) | ja |
 | Benutzer verwalten | – | – | ja |
 
 - **Freigabe:** Im Block „Allgemein“ (nur Grün) gibt es den Schalter **„🌍 Für alle
-  freigegeben“**. Eine freigegebene Reise sieht jeder – auch ohne Anmeldung und schon
-  vor Reisebeginn (Schild „🌍 freigegeben“ in Übersicht und Kopfbereich). Setzen darf
-  ihn, wer die Reise bearbeiten darf. Laufende und vergangene Reisen sind ohnehin für
-  alle sichtbar. Schema 8: `trips.published` (0/1, Standard 0).
+  freigegeben“** und das Feld **„Freigabe ab“**. Leer = sofort; mit Datum ist die
+  Freigabe **vorterminiert**: ab diesem Tag (`TRAVELFY_TZ`) sieht jeder die Reise,
+  vorher nur Besitzer und Admin. Schilder in Übersicht und Kopfbereich:
+  „🌍 freigegeben“ bzw. „🕒 ab TT.MM.JJJJ“. Setzen darf das, wer die Reise bearbeiten
+  darf. Schema 8: `trips.published` (0/1), Schema 9: `trips.publish_from`
+  (JJJJ-MM-TT oder leer). API: `published`, `publishFrom` (Eingabe), dazu `isPublic`
+  (jetzt für alle sichtbar).
 - **Mutation** richtet nur der Admin ein (Benutzerverwaltung; neue Benutzer haben
   immer diese Rolle). Eine Mutation kann eine Reise nicht so erfassen oder ändern,
   dass sie in der Vergangenheit liegt (nur der Admin).

@@ -911,6 +911,7 @@ textarea{ resize: vertical; }
 .phase-chip.phase-running{ color:#1f6b3a; background:#e3f4e8; border-color:#b9dfc5; }
 .phase-chip.phase-future{ color:#7a5200; background:#fff3cd; border-color:#e0b84a; }
 .phase-chip.phase-published{ color:#1d4f7a; background:#e3eef8; border-color:#b6cde3; }
+.phase-chip.phase-pending{ color:#5b4a8a; background:#efeaf8; border-color:#cfc3e8; }
 
 /* ===== Anmeldung ===== */
 .auth-screen{
@@ -1085,8 +1086,13 @@ body{ padding-bottom: 2.4rem; }
 .hero-phase.phase-future{ background: var(--primary); color:#2d2915; }
 .hero-phase.phase-past{ background: rgba(255,255,255,0.75); color:#4a4430; }
 .hero-published{ background:#2f6fa8; color:#fff; }
+.hero-published.is-pending{ background:#6a58a3; }
 /* Freigabe-Schalter im Allgemein-Block */
-.publish-toggle{ display:flex; align-items:flex-start; gap:.6rem; margin:.8rem 0 .2rem; padding:.6rem .75rem; border:1px solid var(--line); border-radius:10px; background: var(--surface); cursor:pointer; }
+.publish-box{ display:flex; flex-wrap:wrap; align-items:center; gap:.5rem 1rem; margin:.8rem 0 .2rem; padding:.6rem .75rem; border:1px solid var(--line); border-radius:10px; background: var(--surface); }
+.publish-toggle{ flex:1 1 280px; display:flex; align-items:flex-start; gap:.6rem; cursor:pointer; }
+.publish-date{ display:inline-flex; align-items:center; gap:.45rem; font-size:.85rem; color: var(--ink-soft); }
+.publish-date input:disabled{ opacity:.5; }
+.publish-hint{ flex:1 1 100%; margin:0; font-size:.8rem; color: var(--ink-soft); }
 .publish-toggle input{ width:1.15rem; height:1.15rem; margin-top:.15rem; flex:0 0 auto; accent-color:#2f6fa8; }
 .publish-toggle span{ display:flex; flex-direction:column; gap:.15rem; }
 .publish-toggle small{ font-size:.78rem; color: var(--ink-soft); }

@@ -27,7 +27,8 @@ const path = require("node:path");
 // 6: Titelbild einer Reise (trips.cover_image_id) fuer den Kopfbereich der Detailseite
 // 7: Stationen mit Zeitraum (stations.date_from/date_to); ein Datum in der Notiz wird uebernommen
 // 8: Freigabe einer Reise (trips.published) - freigegebene Reisen sieht jeder, auch zukuenftige
-const SCHEMA_VERSION = 8;
+// 9: Freigabedatum (trips.publish_from) - ohne Freigabe sehen nur Besitzer und Admin eine Reise
+const SCHEMA_VERSION = 9;
 // Hoechstgroesse des gespeicherten Zeichenblatt-Inhalts (Objekte samt eingesetzter Fotos)
 const MAX_SCENE_CHARS = 20 * 1024 * 1024;
 // Kennung dieser Anwendung in der Datenbank: eine fremde Datenbankdatei
@@ -89,8 +90,9 @@ CREATE TABLE IF NOT EXISTS trips (
   start_date  TEXT NOT NULL DEFAULT '',
   end_date    TEXT NOT NULL DEFAULT '',
   long_text   TEXT NOT NULL DEFAULT '',
-  cover_image_id TEXT,
-  published   INTEGER NOT NULL DEFAULT 0,  -- 1 = freigegeben: jeder sieht die Reise, auch eine zukuenftige      -- Titelbild (Bild dieser Reise; NULL = erstes Bild bzw. Illustration)
+  cover_image_id TEXT,      -- Titelbild (Bild dieser Reise; NULL = erstes Bild bzw. Illustration)
+  published   INTEGER NOT NULL DEFAULT 0,  -- 1 = freigegeben: auch andere sehen die Reise
+  publish_from TEXT NOT NULL DEFAULT '',   -- Freigabe erst ab diesem Tag (JJJJ-MM-TT; leer = sofort)
   created_by  INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL
@@ -178,6 +180,8 @@ function open(file, options = {}) {
   if (!tripCols.includes("cover_image_id")) db.exec("ALTER TABLE trips ADD COLUMN cover_image_id TEXT");
   // Schema 8: Freigabe
   if (!tripCols.includes("published")) db.exec("ALTER TABLE trips ADD COLUMN published INTEGER NOT NULL DEFAULT 0");
+  // Schema 9: Freigabedatum
+  if (!tripCols.includes("publish_from")) db.exec("ALTER TABLE trips ADD COLUMN publish_from TEXT NOT NULL DEFAULT ''");
   // Schema 5: Bericht je Station
   const stationCols = db.prepare("PRAGMA table_info(stations)").all().map((c) => c.name);
   if (!stationCols.includes("report")) db.exec("ALTER TABLE stations ADD COLUMN report TEXT NOT NULL DEFAULT ''");
@@ -505,7 +509,7 @@ function listTripsPage(options = {}) {
   const items = db.prepare(`
     SELECT t.id, t.name, t.short_desc AS shortDesc, t.destination,
            t.start_date AS startDate, t.end_date AS endDate, t.updated_at AS updatedAt,
-           t.created_by AS createdBy, a.username AS createdByName, t.published,
+           t.created_by AS createdBy, a.username AS createdByName, t.published, t.publish_from AS publishFrom,
            (SELECT name FROM trip_categories c WHERE c.trip_id = t.id ORDER BY position LIMIT 1) AS category,
            (SELECT COUNT(*) FROM stations s WHERE s.trip_id = t.id) AS stationCount,
            (SELECT COUNT(*) FROM images g   WHERE g.trip_id = t.id) AS imageCount
@@ -516,7 +520,7 @@ function listTripsPage(options = {}) {
     LIMIT ? OFFSET ?
   `).all(...params, pageSize, offset).map((t) => {
     const phase = tripPhase(t.startDate, t.endDate);
-    return { ...t, published: !!t.published, phase, canEdit: mayEdit(options.viewer || null, t.createdBy, phase) };
+    return { ...t, published: !!t.published, isPublic: isReleased(t.published, t.publishFrom), phase, canEdit: mayEdit(options.viewer || null, t.createdBy, phase) };
   });
 
   return { items, total, page: safePage, pageSize, totalPages };
@@ -547,7 +551,7 @@ function getTrip(id) {
     SELECT t.id, t.name, t.short_desc AS shortDesc, t.destination,
            t.start_date AS startDate, t.end_date AS endDate, t.long_text AS longText,
            t.created_at AS createdAt, t.updated_at AS updatedAt,
-           t.created_by AS createdBy, a.username AS createdByName, t.published,
+           t.created_by AS createdBy, a.username AS createdByName, t.published, t.publish_from AS publishFrom,
            (SELECT g.id FROM images g WHERE g.id = t.cover_image_id AND g.trip_id = t.id) AS coverImageId
     FROM trips t LEFT JOIN accounts a ON a.id = t.created_by
     WHERE t.id = ?
@@ -563,6 +567,7 @@ function getTrip(id) {
   `).all(id).map((c) => c.name);
 
   trip.phase = tripPhase(trip.startDate, trip.endDate);
+  trip.isPublic = isReleased(trip.published, trip.publishFrom);
   trip.published = !!trip.published;
   // Nur Metadaten - die Bilddatei kommt ueber GET /api/images/:id.
   trip.images = db.prepare(`
@@ -771,6 +776,7 @@ function normalizeTripInput(input) {
     endDate,
     longText: text(input.longText, "longText", { max: 20000 }),
     published: input.published === undefined ? undefined : !!input.published,
+    publishFrom: input.publishFrom === undefined ? undefined : isoDate(input.publishFrom, "publishFrom"),
     categories: normalizeCategories(input.categories),
     stations,
     images,
@@ -800,9 +806,9 @@ function createTrip(input, accountId) {
   return withSweep(() => transaction(() => {
     const ts = nowIso();
     db.prepare(`
-      INSERT INTO trips (id, name, short_desc, destination, start_date, end_date, long_text, published, created_by, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, data.name, data.shortDesc, data.destination, data.startDate, data.endDate, data.longText, data.published ? 1 : 0, accountId, ts, ts);
+      INSERT INTO trips (id, name, short_desc, destination, start_date, end_date, long_text, published, publish_from, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, data.name, data.shortDesc, data.destination, data.startDate, data.endDate, data.longText, data.published ? 1 : 0, data.publishFrom || "", accountId, ts, ts);
     writeCategories(id, data.categories);
     writeStations(id, data.stations);
     writeImages(id, [...(data.images || []), ...data.addImages]);
@@ -822,6 +828,7 @@ function updateTrip(id, input) {
       WHERE id = ?
     `).run(data.name, data.shortDesc, data.destination, data.startDate, data.endDate, data.longText, nowIso(), id);
     if (data.published !== undefined) db.prepare("UPDATE trips SET published = ? WHERE id = ?").run(data.published ? 1 : 0, id);
+    if (data.publishFrom !== undefined) db.prepare("UPDATE trips SET publish_from = ? WHERE id = ?").run(data.publishFrom, id);
     writeCategories(id, data.categories);
     writeStations(id, data.stations);
     // Bilder werden sofort einzeln gespeichert/geloescht/geordnet. Speichern
@@ -1054,12 +1061,13 @@ function publicAccount(row) {
 
 /* --------------------------------------------------------------- Rechte
    Rollen:
-   - jeder (ohne Anmeldung, auch Konten mit der alten Rolle "r"): sieht
-     laufende und vergangene Reisen sowie alle freigegebenen, nur ansehen
-   - Mutation (Rolle "rw", vom Admin eingerichtet): sieht laufende,
-     vergangene und freigegebene Reisen aller, sonstige zukuenftige nur die
-     eigenen; erfasst und aendert nur eigene Reisen - vergangene nicht mehr
-   Freigeben (trips.published) darf, wer die Reise bearbeiten darf.
+   - jeder (ohne Anmeldung, auch Konten mit der alten Rolle "r"): sieht nur
+     freigegebene Reisen (Schalter gesetzt und Freigabedatum erreicht), nur ansehen
+   - Mutation (Rolle "rw", vom Admin eingerichtet): sieht die eigenen Reisen
+     und die freigegebenen anderer; erfasst und aendert nur eigene Reisen -
+     vergangene nicht mehr
+   Der Zeitraum (laufend/vergangen) macht eine Reise NICHT mehr sichtbar.
+   Freigeben (trips.published, trips.publish_from) darf, wer die Reise bearbeiten darf.
    - admin (stefan, id 0): darf alles
    Zeitraum einer Reise (heute in TRAVELFY_TZ, Standard Europe/Zurich):
      zukuenftig = ohne Startdatum oder Start nach heute
@@ -1089,16 +1097,21 @@ function canWrite(account) {
   return isAdmin(account) || isMutation(account);
 }
 
+/** Freigegeben und Freigabedatum erreicht (leer = sofort) - dann sieht jeder die Reise. */
+function isReleased(published, publishFrom, day = today()) {
+  return !!published && (!publishFrom || publishFrom <= day);
+}
+
 /** SQL-Bedingung fuer die sichtbaren Reisen dieses Betrachters (null = alle). */
 function visibilitySql(account) {
   if (isAdmin(account)) return null;
-  const notFuture = "(t.published = 1 OR (COALESCE(t.start_date, '') <> '' AND t.start_date <= ?))";
-  if (isMutation(account)) return { sql: `(${notFuture} OR t.created_by = ?)`, params: [today(), account.id] };
-  return { sql: notFuture, params: [today()] };
+  const released = "(t.published = 1 AND (t.publish_from = '' OR t.publish_from <= ?))";
+  if (isMutation(account)) return { sql: `(${released} OR t.created_by = ?)`, params: [today(), account.id] };
+  return { sql: released, params: [today()] };
 }
 
-function mayView(account, createdBy, phase, published = false) {
-  return isAdmin(account) || published || phase !== "future" || (isMutation(account) && createdBy === account.id);
+function mayView(account, createdBy, published, publishFrom) {
+  return isAdmin(account) || isReleased(published, publishFrom) || (isMutation(account) && createdBy === account.id);
 }
 
 function mayEdit(account, createdBy, phase) {
@@ -1106,12 +1119,12 @@ function mayEdit(account, createdBy, phase) {
 }
 
 function tripRow(tripId) {
-  return db.prepare("SELECT created_by AS createdBy, start_date AS startDate, end_date AS endDate, published FROM trips WHERE id = ?").get(tripId);
+  return db.prepare("SELECT created_by AS createdBy, start_date AS startDate, end_date AS endDate, published, publish_from AS publishFrom FROM trips WHERE id = ?").get(tripId);
 }
 
 function canAccessTrip(account, tripId) {
   const row = tripRow(tripId);
-  return !!row && mayView(account, row.createdBy, tripPhase(row.startDate, row.endDate), !!row.published);
+  return !!row && mayView(account, row.createdBy, row.published, row.publishFrom);
 }
 
 function canEditTrip(account, tripId) {
